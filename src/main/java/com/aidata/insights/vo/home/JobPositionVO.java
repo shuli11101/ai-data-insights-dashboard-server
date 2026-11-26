@@ -43,6 +43,9 @@ public class JobPositionVO {
     @Schema(description = "技能标签")
     private List<String> skillTags;
 
+    @Schema(description = "原始标签全集（含经验、学历等），前端展示优先使用")
+    private List<String> tagsAll;
+
     public static JobPositionVO from(JobPosition e) {
         JobPositionVO v = new JobPositionVO();
         BeanUtils.copyProperties(e, v);

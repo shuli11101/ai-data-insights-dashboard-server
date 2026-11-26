@@ -40,6 +40,7 @@ public class SecurityConfig {
             "/auth/login",
             "/auth/register",
             "/auth/sms-code",
+            "/auth/reset-password",
             "/home/jobList",
             "/home/jobDetail",
             "/home/salaryRange",

@@ -3,6 +3,7 @@ package com.aidata.insights.controller.auth;
 import com.aidata.insights.common.api.Result;
 import com.aidata.insights.dto.auth.LoginRequest;
 import com.aidata.insights.dto.auth.RegisterRequest;
+import com.aidata.insights.dto.auth.ResetPasswordRequest;
 import com.aidata.insights.dto.auth.SendSmsCodeRequest;
 import com.aidata.insights.service.auth.IAuthService;
 import com.aidata.insights.service.auth.IVerifyCodeService;
@@ -22,7 +23,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 认证接口
  *
- * <p>路径与既有服务一致：POST /api/auth/register、POST /api/auth/login</p>
+ * <p>路径与既有服务一致：POST /api/auth/sms-code、POST /api/auth/register、POST /api/auth/login、
+ * POST /api/auth/reset-password</p>
  */
 @Tag(name = "01. 认证")
 @RestController
@@ -49,10 +51,17 @@ public class AuthController {
         return Result.ok(authService.register(request));
     }
 
-    @Operation(summary = "登录：手机号 + 密码")
+    @Operation(summary = "登录：手机号 + 密码，或手机号 + 短信验证码（未注册自动注册）")
     @PostMapping("/login")
     public Result<LoginVO> login(@Valid @RequestBody LoginRequest request) {
         return Result.ok(authService.login(request));
+    }
+
+    @Operation(summary = "重置密码：手机号 + 短信验证码 + 新密码")
+    @PostMapping("/reset-password")
+    public Result<Void> resetPassword(@Valid @RequestBody ResetPasswordRequest request) {
+        authService.resetPassword(request);
+        return Result.<Void>ok(null, "密码已重置，请用新密码登录");
     }
 
     /**

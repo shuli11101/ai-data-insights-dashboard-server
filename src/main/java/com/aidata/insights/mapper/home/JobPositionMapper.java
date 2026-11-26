@@ -1,12 +1,18 @@
 package com.aidata.insights.mapper.home;
 
+import com.aidata.insights.dto.home.JobQuery;
 import com.aidata.insights.entity.JobPosition;
 import com.aidata.insights.vo.home.AreaJobCountVO;
 import com.aidata.insights.vo.home.ExperienceSalaryVO;
 import com.aidata.insights.vo.home.SalaryRangeVO;
 import com.aidata.insights.vo.home.SkillTagVO;
 import com.baomidou.mybatisplus.core.mapper.BaseMapper;
+import com.baomidou.mybatisplus.extension.handlers.JacksonTypeHandler;
+import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import org.apache.ibatis.annotations.Mapper;
+import org.apache.ibatis.annotations.Param;
+import org.apache.ibatis.annotations.Result;
+import org.apache.ibatis.annotations.Results;
 import org.apache.ibatis.annotations.Select;
 
 import java.util.List;
@@ -159,4 +165,93 @@ public interface JobPositionMapper extends BaseMapper<JobPosition> {
             ORDER BY FIELD(experience, '无需经验', '1-3年', '3-5年', '≥5年')
             """)
     List<ExperienceSalaryVO> selectExperienceSalary();
+
+    /**
+     * 岗位列表：最近 window 条候选岗位内按技能交集排序，同档内固定种子随机
+     *
+     * <p>内层用 ORDER BY id DESC LIMIT window 圈定候选池，把排序代价钉死：
+     * ORDER BY RAND 无法走索引，必须全排序，数据量增长后会线性变慢（实测 5 千行约 150ms）。
+     * 抽样后无论表多大，排序行数都固定为 window。</p>
+     *
+     * <p>total 由 {@link #countRecommended} 单独统计，仍是筛选后的真实总数。</p>
+     *
+     * <p>不查 jd 大文本列；json 列需显式指定 JacksonTypeHandler，
+     * 自定义 SQL 不会自动套用实体的 autoResultMap。</p>
+     */
+    @Select("""
+            <script>
+            SELECT * FROM (
+                SELECT id, job_name, company, city, district, salary_min, salary_max, salary_desc,
+                       experience, degree, skill_tags, tags_all, publish_date, crawled_at
+                FROM job_positions_v2
+                <where>
+                    <if test="q.jobName != null and q.jobName != ''">
+                        AND job_name LIKE CONCAT('%', #{q.jobName}, '%')
+                    </if>
+                    <if test="q.keyword != null and q.keyword != ''">
+                        AND job_name LIKE CONCAT('%', #{q.keyword}, '%')
+                    </if>
+                    <if test="q.city != null and q.city != ''">
+                        AND city = #{q.city}
+                    </if>
+                    <if test="q.salaryMax != null">
+                        AND salary_min &lt;= #{q.salaryMax}
+                    </if>
+                    <if test="q.salaryMin != null">
+                        AND salary_max &gt;= #{q.salaryMin}
+                    </if>
+                </where>
+                ORDER BY id DESC
+                LIMIT #{window}
+            ) t
+            <choose>
+                <when test="skills != null and skills.size() > 0">
+                    ORDER BY (SELECT COUNT(*)
+                              FROM JSON_TABLE(t.skill_tags, '$[*]' COLUMNS(tag VARCHAR(100) PATH '$')) jt
+                              WHERE LOWER(TRIM(jt.tag)) IN
+                              <foreach collection="skills" item="skill" open="(" separator="," close=")">#{skill}</foreach>
+                             ) DESC, RAND(#{seed})
+                </when>
+                <otherwise>
+                    ORDER BY RAND(#{seed})
+                </otherwise>
+            </choose>
+            </script>
+            """)
+    @Results(id = "jobPositionListMap", value = {
+            @Result(column = "skill_tags", property = "skillTags", typeHandler = JacksonTypeHandler.class),
+            @Result(column = "tags_all", property = "tagsAll", typeHandler = JacksonTypeHandler.class)
+    })
+    Page<JobPosition> selectRecommended(Page<JobPosition> page,
+                                        @Param("q") JobQuery q,
+                                        @Param("skills") List<String> skills,
+                                        @Param("seed") long seed,
+                                        @Param("window") int window);
+
+    /**
+     * 列表总数：筛选条件与 {@link #selectRecommended} 一致，不含窗口与排序，可走索引
+     */
+    @Select("""
+            <script>
+            SELECT COUNT(*) FROM job_positions_v2
+            <where>
+                <if test="q.jobName != null and q.jobName != ''">
+                    AND job_name LIKE CONCAT('%', #{q.jobName}, '%')
+                </if>
+                <if test="q.keyword != null and q.keyword != ''">
+                    AND job_name LIKE CONCAT('%', #{q.keyword}, '%')
+                </if>
+                <if test="q.city != null and q.city != ''">
+                    AND city = #{q.city}
+                </if>
+                <if test="q.salaryMax != null">
+                    AND salary_min &lt;= #{q.salaryMax}
+                </if>
+                <if test="q.salaryMin != null">
+                    AND salary_max &gt;= #{q.salaryMin}
+                </if>
+            </where>
+            </script>
+            """)
+    long countRecommended(@Param("q") JobQuery q);
 }

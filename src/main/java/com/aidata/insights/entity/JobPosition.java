@@ -51,6 +51,14 @@ public class JobPosition implements Serializable {
     private List<String> skillTags;
 
     /**
+     * 原始标签全集（v2 新增 json 列 tags_all），包含技能、经验、学历等属性
+     *
+     * <p>与 skillTags 不是同一份数据：skillTags 只含技能，本字段是岗位全部原始标签。</p>
+     */
+    @TableField(typeHandler = JacksonTypeHandler.class)
+    private List<String> tagsAll;
+
+    /**
      * 薪资展示文本（v2 专有）：如 5-10K / 面议 / 4900-5000元/时
      *
      * <p>为空的 salary_min/max 岗位在这一列给出「面议」或时薪描述，展示时优先用它。</p>
@@ -71,4 +79,16 @@ public class JobPosition implements Serializable {
      * 采集时间（v2 对应列 crawled_at，v1 的 created_at 已不存在）
      */
     private LocalDateTime crawledAt;
+
+    /**
+     * 职位描述全文（v2 新增列 jd）
+     *
+     * <p>内容较大，仅岗位详情查询，列表分页查询需显式排除该列。</p>
+     */
+    private String jd;
+
+    /**
+     * JD 抓取时间（v2 新增列 jd_fetched_at），仅后端使用，不对外返回
+     */
+    private LocalDateTime jdFetchedAt;
 }

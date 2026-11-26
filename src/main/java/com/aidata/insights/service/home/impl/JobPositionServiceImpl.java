@@ -5,9 +5,12 @@ import com.aidata.insights.common.constant.RedisKeyConstant;
 import com.aidata.insights.common.exception.BizException;
 import com.aidata.insights.common.redis.RedisService;
 import com.aidata.insights.dto.home.JobQuery;
+import com.aidata.insights.entity.JobIntention;
 import com.aidata.insights.entity.JobPosition;
 import com.aidata.insights.mapper.home.CityMapper;
 import com.aidata.insights.mapper.home.JobPositionMapper;
+import com.aidata.insights.mapper.personalInfo.IJobIntentionMapper;
+import com.aidata.insights.security.SecurityUtils;
 import com.aidata.insights.service.home.IJobPositionService;
 import com.aidata.insights.service.user.IFavoriteService;
 import com.aidata.insights.vo.home.AreaJobCountVO;
@@ -18,8 +21,6 @@ import com.aidata.insights.vo.home.JobListVO;
 import com.aidata.insights.vo.home.JobPositionVO;
 import com.aidata.insights.vo.home.SalaryRangeVO;
 import com.aidata.insights.vo.home.SkillTagVO;
-import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
-import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.baomidou.mybatisplus.extension.plugins.pagination.Page;
 import com.fasterxml.jackson.databind.JavaType;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -29,7 +30,9 @@ import lombok.extern.slf4j.Slf4j;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Locale;
 import java.util.Optional;
+import java.util.concurrent.ThreadLocalRandom;
 import java.util.function.Supplier;
 
 import org.springframework.stereotype.Service;
@@ -40,6 +43,14 @@ import org.springframework.util.StringUtils;
 @RequiredArgsConstructor
 public class JobPositionServiceImpl implements IJobPositionService {
 
+    /**
+     * 推荐排序的抽样窗口：只对最近 N 条岗位参与技能排序
+     *
+     * <p>ORDER BY RAND 无法走索引必须全排序，实测 5 千行约 150ms，
+     * 固定窗口可避免数据量增长后列表变慢。</p>
+     */
+    private static final int RECOMMEND_WINDOW = 5000;
+
     private final RedisService redisService;
 
     private final ObjectMapper objectMapper;
@@ -48,26 +59,52 @@ public class JobPositionServiceImpl implements IJobPositionService {
 
     private final CityMapper cityMapper;
 
+    private final IJobIntentionMapper jobIntentionMapper;
+
     private final IFavoriteService favoriteService;
 
-    
-    // 查询岗位列表，包含多个可能为空条件
+    // 岗位列表：按当前用户求职意向的技能交集排序，同档内每轮随机
     @Override
     public JobListVO pageJobs(JobQuery query) {
-        LambdaQueryWrapper<JobPosition> wrapper = Wrappers.<JobPosition>lambdaQuery()
-                .like(StringUtils.hasText(query.getJobName()), JobPosition::getJobName, query.getJobName())
-                .like(StringUtils.hasText(query.getKeyword()), JobPosition::getJobName, query.getKeyword())
-                .eq(StringUtils.hasText(query.getCity()), JobPosition::getCity, query.getCity())
-                .le(query.getSalaryMax() != null, JobPosition::getSalaryMin, query.getSalaryMax())
-                .ge(query.getSalaryMin() != null, JobPosition::getSalaryMax, query.getSalaryMin())
-                .orderByDesc(JobPosition::getId);
+        // 可选登录：未登录、未填意向或意向未填技能时返回空，退化为纯随机
+        List<String> skills = loadIntentionSkills();
 
-        Page<JobPosition> page = jobPositionMapper.selectPage(
-                new Page<>(query.getPage(), query.getSize()), wrapper);
+        // 首屏不传 seed 时由服务端生成，随响应返回给前端翻页复用
+        long seed = query.getSeed() != null ? query.getSeed() : ThreadLocalRandom.current().nextLong();
+
+        Page<JobPosition> page = new Page<>(query.getPage(), query.getSize());
+        // 关闭自动 count：抽样窗口会截断结果，需单独统计筛选后的总数
+        page.setSearchCount(false);
+        // 窗口大于总数时以总数为准，避免分页器出现不可达的空白页
+        long total = Math.min(jobPositionMapper.countRecommended(query), RECOMMEND_WINDOW);
+        page.setTotal(total);
+
+        Page<JobPosition> result = jobPositionMapper.selectRecommended(
+                page, query, skills, seed, RECOMMEND_WINDOW);
 
         return new JobListVO(
-                page.getRecords().stream().map(JobPositionVO::from).toList(),
-                page.getTotal());
+                result.getRecords().stream().map(JobPositionVO::from).toList(),
+                result.getTotal(),
+                seed);
+    }
+
+    /**
+     * 当前用户求职意向的技能标签，统一小写去重；未登录或未填写返回空列表
+     */
+    private List<String> loadIntentionSkills() {
+        Long userId = SecurityUtils.getUserIdOrNull();
+        if (userId == null) {
+            return List.of();
+        }
+        JobIntention intention = jobIntentionMapper.selectById(userId);
+        if (intention == null || intention.getSkillTags() == null) {
+            return List.of();
+        }
+        return intention.getSkillTags().stream()
+                .filter(StringUtils::hasText)
+                .map(tag -> tag.trim().toLowerCase(Locale.ROOT))
+                .distinct()
+                .toList();
     }
 
     // 根据id查询岗位详情

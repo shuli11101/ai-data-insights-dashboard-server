@@ -6,6 +6,7 @@ import com.aidata.insights.common.exception.BizException;
 import com.aidata.insights.common.redis.RedisService;
 import com.aidata.insights.dto.auth.LoginRequest;
 import com.aidata.insights.dto.auth.RegisterRequest;
+import com.aidata.insights.dto.auth.ResetPasswordRequest;
 import com.aidata.insights.entity.AppUser;
 import com.aidata.insights.mapper.user.AppUserMapper;
 import com.aidata.insights.security.JwtTokenProvider;
@@ -31,7 +32,8 @@ import java.time.Instant;
  *
  * <p>与既有 Node 服务保持一致的业务规则：
  * 注册需校验短信验证码（一次性，5 分钟内有效）；登录失败不区分「号码不存在」与「密码错误」；
- * 昵称未填时生成 job_ + 6 位随机字母数字。</p>
+ * 昵称未填时生成 job_ + 6 位随机字母数字。
+ * 登录支持密码与短信验证码两种方式，验证码登录未注册手机号自动创建无密码账号。</p>
  */
 @Slf4j
 @Service
@@ -44,6 +46,22 @@ public class AuthServiceImpl implements IAuthService {
 
     private static final SecureRandom RANDOM = new SecureRandom();
 
+    /**
+     * 密码登录失败锁定阈值：窗口内累计失败达到该次数后直接拒绝
+     */
+    private static final int LOGIN_MAX_FAILS = 5;
+
+    /**
+     * 密码登录失败计数窗口
+     */
+    private static final Duration LOGIN_FAIL_WINDOW = Duration.ofMinutes(15);
+
+    /**
+     * 验证码登录自动注册账号的密码占位符：不满足 scrypt$salt$hash 格式，
+     * ScryptPasswordEncoder.matches 恒为 false，该账号只能继续用验证码登录
+     */
+    private static final String NO_PASSWORD_PLACEHOLDER = "!";
+
     private final AppUserMapper appUserMapper;
 
     private final PasswordEncoder passwordEncoder;
@@ -55,21 +73,21 @@ public class AuthServiceImpl implements IAuthService {
     private final RedisService redisService;
 
     /**
-     * 手机号 + 密码登录
+     * 登录：手机号 + 密码，或手机号 + 短信验证码
+     *
+     * <p>code 有值即走验证码登录（验证码必须先通过 /auth/sms-code 获取），
+     * 未注册手机号自动创建账号；否则走密码登录。</p>
      */
     @Override
     public LoginVO login(LoginRequest request) {
-        AppUser user = appUserMapper.selectOne(Wrappers.<AppUser>lambdaQuery()
-                .eq(AppUser::getPhone, request.getPhone())
-                .last("LIMIT 1"));
-
-        // 号码不存在与密码错误返回同一提示，避免暴露哪些号码已注册
-        if (user == null || !passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
-            throw new BizException(ResultCode.LOGIN_FAILED);
+        String phone = request.getPhone();
+        if (StringUtils.hasText(request.getCode())) {
+            return loginByCode(phone, request.getCode());
         }
-
-        log.info("用户登录成功: userId={}, phone={}", user.getId(), user.getPhone());
-        return issueToken(user);
+        if (!StringUtils.hasText(request.getPassword())) {
+            throw new BizException(ResultCode.BAD_REQUEST, "请输入密码或验证码");
+        }
+        return loginByPassword(phone, request.getPassword());
     }
 
     /**
@@ -131,6 +149,34 @@ public class AuthServiceImpl implements IAuthService {
         return issueToken(user);
     }
 
+    /**
+     * 手机号 + 验证码重置密码：验证通过后只覆盖 password_hash，并解除密码错误锁定
+     */
+    @Override
+    public void resetPassword(ResetPasswordRequest request) {
+        String phone = request.getPhone();
+        // 与验证码登录一致：先验码再查库，未持有验证码的人无法借此探测注册状态
+        verifyCodeService.verifyAndConsume(phone, request.getCode());
+
+        AppUser user = findByPhone(phone);
+        if (user == null) {
+            throw new BizException(ResultCode.USER_NOT_FOUND, "该手机号未注册，请先注册");
+        }
+
+        // 只更新密码字段，避免整行覆盖并发写入的昵称、头像
+        int updated = appUserMapper.update(null, Wrappers.<AppUser>lambdaUpdate()
+                .eq(AppUser::getId, user.getId())
+                .set(AppUser::getPasswordHash, passwordEncoder.encode(request.getNewPassword())));
+        if (updated == 0) {
+            throw new BizException(ResultCode.INTERNAL_ERROR, "密码重置失败，请稍后重试");
+        }
+
+        // 清空密码错误计数，否则被锁定的账号重置后仍无法用新密码登录
+        redisService.delete(RedisKeyConstant.loginFail(phone));
+
+        log.info("用户重置密码成功: userId={}, phone={}", user.getId(), phone);
+    }
+
     private LoginVO issueToken(AppUser user) {
         JwtTokenProvider.TokenInfo tokenInfo = jwtTokenProvider.generateToken(user.getId(), user.getPhone());
         return LoginVO.builder()
@@ -138,6 +184,93 @@ public class AuthServiceImpl implements IAuthService {
                 .tokenType("Bearer")
                 .expiresIn(jwtTokenProvider.getExpireSeconds())
                 .build();
+    }
+
+    /**
+     * 密码登录：窗口内失败次数超限后直接拒绝，防止撞库
+     */
+    private LoginVO loginByPassword(String phone, String password) {
+        String failKey = RedisKeyConstant.loginFail(phone);
+        // 已锁定时不再比对哈希，节省 scrypt 计算开销
+        // 获取失败次数，如果没有则为 0
+        long failures = redisService.get(failKey).map(Long::parseLong).orElse(0L);
+        if (failures >= LOGIN_MAX_FAILS) {
+            long remaining = Math.max(redisService.getExpire(failKey), 1);
+            throw new BizException(ResultCode.LOGIN_LOCKED,
+                    "登录失败次数过多，请 " + remaining + " 秒后再试");
+        }
+
+        AppUser user = findByPhone(phone);
+        // 号码不存在与密码错误返回同一提示，避免暴露哪些号码已注册；
+        // 验证码自动注册的账号密码为占位符，matches 恒为 false，此处自然返回同一提示
+        if (user == null || !passwordEncoder.matches(password, user.getPasswordHash())) {
+            recordLoginFailure(failKey);
+            throw new BizException(ResultCode.LOGIN_FAILED);
+        }
+
+        redisService.delete(failKey);
+        log.info("用户密码登录成功: userId={}, phone={}", user.getId(), user.getPhone());
+        return issueToken(user);
+    }
+
+    /**
+     * 验证码登录：先校验并消费验证码，再查用户，未注册则自动注册
+     */
+    private LoginVO loginByCode(String phone, String code) {
+        // 先验码再查库：未持有验证码的人无法借此探测手机号是否已注册；
+        // 验证码一次性消费，错误次数超限作废的逻辑由 IVerifyCodeService 统一处理
+        verifyCodeService.verifyAndConsume(phone, code);
+        // 身份已确认，清空密码失败计数，避免改用验证码登录后仍被锁
+        redisService.delete(RedisKeyConstant.loginFail(phone));
+
+        AppUser user = findByPhone(phone);
+        boolean autoRegistered = false;
+        if (user == null) {
+            user = autoRegister(phone);
+            autoRegistered = true;
+        }
+
+        log.info("用户验证码登录成功: userId={}, phone={}, autoRegistered={}",
+                user.getId(), user.getPhone(), autoRegistered);
+        return issueToken(user);
+    }
+
+    /**
+     * 验证码登录自动注册：不设置密码，默认昵称与注册流程保持一致
+     */
+    private AppUser autoRegister(String phone) {
+        AppUser user = new AppUser();
+        user.setPhone(phone);
+        user.setPasswordHash(NO_PASSWORD_PLACEHOLDER);
+        user.setNickname(createDefaultNickname());
+        try {
+            appUserMapper.insert(user);
+            log.info("验证码登录自动注册: userId={}, phone={}", user.getId(), phone);
+            return user;
+        } catch (DuplicateKeyException e) {
+            // 并发登录同一新号时由 uk_phone 唯一索引兜底，重查已创建的记录
+            AppUser existed = findByPhone(phone);
+            if (existed == null) {
+                throw e;
+            }
+            return existed;
+        }
+    }
+
+    /**
+     * 记录密码登录失败次数，窗口内首次失败时设置过期时间
+     */
+    private void recordLoginFailure(String failKey) {
+        long failures = redisService.increment(failKey, 1);
+        if (failures == 1) {
+            redisService.expire(failKey, LOGIN_FAIL_WINDOW);
+        }
+    }
+
+    private AppUser findByPhone(String phone) {
+        return appUserMapper.selectOne(Wrappers.<AppUser>lambdaQuery()
+                .eq(AppUser::getPhone, phone)
+                .last("LIMIT 1"));
     }
 
     /**

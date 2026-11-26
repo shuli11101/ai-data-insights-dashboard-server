@@ -54,6 +54,9 @@ public class JobDetailVO {
     @Schema(description = "技能标签")
     private List<String> skillTags;
 
+    @Schema(description = "原始标签全集（含经验、学历等），前端展示优先使用")
+    private List<String> tagsAll;
+
     @Schema(description = "发布日期，v2 数据为空时不下发", example = "2025-07-07")
     @JsonFormat(pattern = "yyyy-MM-dd")
     private LocalDate publishDate;
@@ -61,6 +64,9 @@ public class JobDetailVO {
     @Schema(description = "采集时间（对应 v2 的 crawled_at）", example = "2025-07-07 10:00:00")
     @JsonFormat(pattern = "yyyy-MM-dd HH:mm:ss")
     private LocalDateTime crawledAt;
+
+    @Schema(description = "职位描述全文（JD），v2 数据为空时不下发", example = "岗位职责：...")
+    private String jd;
 
     /**
      * 当前登录用户是否已收藏，未登录时为 false

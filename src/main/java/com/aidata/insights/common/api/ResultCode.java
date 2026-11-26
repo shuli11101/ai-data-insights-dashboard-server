@@ -25,6 +25,7 @@ public enum ResultCode {
     INTERNAL_ERROR(500, "系统繁忙，请稍后重试", HttpStatus.INTERNAL_SERVER_ERROR),
 
     LOGIN_FAILED(401, "手机号或密码错误", HttpStatus.UNAUTHORIZED),
+    LOGIN_LOCKED(429, "登录失败次数过多，请稍后再试", HttpStatus.TOO_MANY_REQUESTS),
     TOKEN_INVALID(401, "登录凭证无效", HttpStatus.UNAUTHORIZED),
     PHONE_EXISTS(409, "该手机号已注册", HttpStatus.CONFLICT),
     VERIFY_CODE_ERROR(400, "验证码错误", HttpStatus.BAD_REQUEST),

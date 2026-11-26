@@ -2,6 +2,8 @@ package com.aidata.insights.common.exception;
 
 import com.aidata.insights.common.api.Result;
 import com.aidata.insights.common.api.ResultCode;
+import com.fasterxml.jackson.databind.exc.InvalidFormatException;
+import com.fasterxml.jackson.databind.exc.MismatchedInputException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.ConstraintViolation;
 import jakarta.validation.ConstraintViolationException;
@@ -108,7 +110,51 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(HttpMessageNotReadableException.class)
     public ResponseEntity<Result<Void>> handleHttpMessageNotReadable(HttpMessageNotReadableException e) {
         log.warn("请求体解析失败: {}", e.getMessage());
-        return build(HttpStatus.BAD_REQUEST, Result.fail(ResultCode.BAD_REQUEST, "请求体格式错误或缺失"));
+        return build(HttpStatus.BAD_REQUEST, Result.fail(ResultCode.BAD_REQUEST, describeParseError(e)));
+    }
+
+    /**
+     * 从 Jackson 反序列化异常中提取字段路径与越界值，便于前端定位问题字段
+     *
+     * <p>数字越界（如 13 位时间戳传给 Integer）会提示具体上限；
+     * 非数字类型不匹配只提示格式不正确；无法提取字段的语法错误保留笼统文案。</p>
+     */
+    private String describeParseError(HttpMessageNotReadableException e) {
+        if (!(e.getCause() instanceof MismatchedInputException mie)) {
+            return "请求体格式错误或缺失";
+        }
+        String field = mie.getPath().stream()
+                .map(ref -> ref.getFieldName() != null ? ref.getFieldName() : "[" + ref.getIndex() + "]")
+                .collect(Collectors.joining("."));
+        if (field.isEmpty()) {
+            return "请求体格式错误或缺失";
+        }
+        if (mie instanceof InvalidFormatException ife && ife.getValue() instanceof Number) {
+            Long max = integralMax(ife.getTargetType());
+            if (max != null) {
+                return "字段 " + field + " 的值 " + ife.getValue() + " 超出上限（最大 " + max + "）";
+            }
+        }
+        return "字段 " + field + " 格式不正确";
+    }
+
+    /**
+     * 整数类型的取值上限，非整数类型返回 null
+     */
+    private Long integralMax(Class<?> type) {
+        if (type == Integer.class || type == int.class) {
+            return (long) Integer.MAX_VALUE;
+        }
+        if (type == Long.class || type == long.class) {
+            return Long.MAX_VALUE;
+        }
+        if (type == Short.class || type == short.class) {
+            return (long) Short.MAX_VALUE;
+        }
+        if (type == Byte.class || type == byte.class) {
+            return (long) Byte.MAX_VALUE;
+        }
+        return null;
     }
 
     @ExceptionHandler(MissingServletRequestParameterException.class)

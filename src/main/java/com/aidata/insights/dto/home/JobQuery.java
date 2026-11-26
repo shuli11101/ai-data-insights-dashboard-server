@@ -36,4 +36,8 @@ public class JobQuery {
 
     @Schema(description = "岗位名称，模糊匹配", example = "数据分析师")
     private String jobName;
+
+    @Schema(description = "随机种子：首屏不传，由服务端生成并随响应返回；相同种子下翻页顺序稳定",
+            example = "1723456789")
+    private Long seed;
 }
