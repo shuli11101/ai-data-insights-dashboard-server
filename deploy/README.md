@@ -37,8 +37,8 @@ mkdir -p server/deploy/html server/deploy/logs
 
 | 文件 | 内容 | 是否入库 |
 |---|---|---|
-| `00_schema.sql` | 全库表结构（19 张表 + 1 个视图），18KB | 是 |
-| `01_data.sql` | 业务数据（岗位、分类、技能字典等 10 张表），约 42MB | **否** |
+| `00_schema.sql` | 全库表结构（14 张表），约 12KB | 是 |
+| `01_data.sql` | 业务数据（岗位、分类、技能字典等 8 张表），约 27MB | **否** |
 
 `01_data.sql` 体积大且含真实岗位数据，被 `.gitignore` 排除，部署时手动上传：
 
