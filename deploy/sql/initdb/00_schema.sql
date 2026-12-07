@@ -9,22 +9,6 @@
 /*!40014 SET @OLD_FOREIGN_KEY_CHECKS=@@FOREIGN_KEY_CHECKS, FOREIGN_KEY_CHECKS=0 */;
 /*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
 /*!40111 SET @OLD_SQL_NOTES=@@SQL_NOTES, SQL_NOTES=0 */;
-DROP TABLE IF EXISTS `ai_analysis_records`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `ai_analysis_records` (
-  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
-  `analysis_type` varchar(20) NOT NULL COMMENT '分析类型：skill_eval-技能评估；jd_parse-JD拆解；job_read-岗位解读',
-  `input_content` text NOT NULL COMMENT '用户输入的原始内容',
-  `result` json DEFAULT NULL COMMENT 'AI返回的结构化分析结果',
-  `related_job_id` bigint DEFAULT NULL COMMENT '关联岗位ID（单条岗位解读时使用）',
-  `visitor_id` varchar(64) DEFAULT '' COMMENT '访客唯一标识（无需登录，浏览器生成）',
-  `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '分析创建时间',
-  PRIMARY KEY (`id`),
-  KEY `idx_visitor` (`visitor_id`),
-  KEY `idx_related_job` (`related_job_id`)
-) ENGINE=InnoDB AUTO_INCREMENT=6 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='AI分析历史记录表';
-/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `ai_conversation`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -96,33 +80,6 @@ CREATE TABLE `city` (
   PRIMARY KEY (`id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `city_2`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `city_2` (
-  `id` int NOT NULL,
-  `code` bigint DEFAULT NULL COMMENT '行政区划代码',
-  `name` varchar(32) DEFAULT NULL COMMENT '名称',
-  `province` varchar(32) DEFAULT NULL COMMENT '省/直辖市',
-  `city` varchar(32) DEFAULT NULL COMMENT '市',
-  `area` varchar(32) DEFAULT NULL COMMENT '区',
-  `town` varchar(32) DEFAULT NULL COMMENT '城镇地区',
-  PRIMARY KEY (`id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `city_backup_20261118`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `city_backup_20261118` (
-  `id` int NOT NULL,
-  `code` bigint DEFAULT NULL COMMENT '行政区划代码',
-  `name` varchar(32) DEFAULT NULL COMMENT '名称',
-  `province` varchar(32) DEFAULT NULL COMMENT '省/直辖市',
-  `city` varchar(32) DEFAULT NULL COMMENT '市',
-  `area` varchar(32) DEFAULT NULL COMMENT '区',
-  `town` varchar(32) DEFAULT NULL COMMENT '城镇地区'
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `job_category`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -156,19 +113,6 @@ CREATE TABLE `job_category_map` (
   KEY `idx_method` (`method`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `job_favorites`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `job_favorites` (
-  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
-  `job_id` bigint NOT NULL COMMENT '收藏的岗位ID',
-  `visitor_id` varchar(64) NOT NULL COMMENT '访客唯一标识',
-  `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '收藏时间',
-  PRIMARY KEY (`id`),
-  UNIQUE KEY `uk_visitor_job` (`visitor_id`,`job_id`),
-  KEY `idx_visitor` (`visitor_id`)
-) ENGINE=InnoDB AUTO_INCREMENT=8 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='岗位收藏表';
-/*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `job_match_report`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
 /*!50503 SET character_set_client = utf8mb4 */;
@@ -184,27 +128,6 @@ CREATE TABLE `job_match_report` (
   UNIQUE KEY `uk_user_job` (`user_id`,`job_id`),
   KEY `idx_user_time` (`user_id`,`update_time`)
 ) ENGINE=InnoDB AUTO_INCREMENT=30 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
-/*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `job_positions`;
-/*!40101 SET @saved_cs_client     = @@character_set_client */;
-/*!50503 SET character_set_client = utf8mb4 */;
-CREATE TABLE `job_positions` (
-  `id` bigint NOT NULL AUTO_INCREMENT COMMENT '主键ID',
-  `job_name` varchar(100) NOT NULL COMMENT '岗位名称',
-  `company` varchar(100) NOT NULL COMMENT '公司名称',
-  `city` varchar(50) DEFAULT '' COMMENT '城市',
-  `district` varchar(50) DEFAULT '' COMMENT '所在行政区',
-  `salary_min` int DEFAULT '0' COMMENT '最低薪资（单位：K）',
-  `salary_max` int DEFAULT '0' COMMENT '最高薪资（单位：K）',
-  `experience` varchar(50) DEFAULT '' COMMENT '经验要求（如：不限经验）',
-  `skill_tags` json DEFAULT NULL COMMENT '技能标签数组（JSON格式）',
-  `publish_date` date DEFAULT NULL COMMENT '岗位发布日期',
-  `created_at` datetime DEFAULT CURRENT_TIMESTAMP COMMENT '数据导入时间',
-  PRIMARY KEY (`id`),
-  KEY `idx_city` (`city`),
-  KEY `idx_salary_range` (`salary_min`,`salary_max`),
-  KEY `idx_experience` (`experience`)
-) ENGINE=InnoDB AUTO_INCREMENT=24015 DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='岗位信息主表';
 /*!40101 SET character_set_client = @saved_cs_client */;
 DROP TABLE IF EXISTS `job_positions_v2`;
 /*!40101 SET @saved_cs_client     = @@character_set_client */;
@@ -324,38 +247,6 @@ CREATE TABLE `user_preference` (
   PRIMARY KEY (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
 /*!40101 SET character_set_client = @saved_cs_client */;
-DROP TABLE IF EXISTS `v_job_category`;
-/*!50001 DROP VIEW IF EXISTS `v_job_category`*/;
-SET @saved_cs_client     = @@character_set_client;
-/*!50503 SET character_set_client = utf8mb4 */;
-/*!50001 CREATE VIEW `v_job_category` AS SELECT 
- 1 AS `id`,
- 1 AS `job_name`,
- 1 AS `company`,
- 1 AS `city`,
- 1 AS `district`,
- 1 AS `salary_min`,
- 1 AS `salary_max`,
- 1 AS `experience`,
- 1 AS `publish_date`,
- 1 AS `l1`,
- 1 AS `l2`,
- 1 AS `l3`,
- 1 AS `code`*/;
-SET character_set_client = @saved_cs_client;
-/*!50001 DROP VIEW IF EXISTS `v_job_category`*/;
-/*!50001 SET @saved_cs_client          = @@character_set_client */;
-/*!50001 SET @saved_cs_results         = @@character_set_results */;
-/*!50001 SET @saved_col_connection     = @@collation_connection */;
-/*!50001 SET character_set_client      = utf8mb4 */;
-/*!50001 SET character_set_results     = utf8mb4 */;
-/*!50001 SET collation_connection      = utf8mb4_general_ci */;
-/*!50001 CREATE ALGORITHM=UNDEFINED */
-/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */
-/*!50001 VIEW `v_job_category` AS select `p`.`id` AS `id`,`p`.`job_name` AS `job_name`,`p`.`company` AS `company`,`p`.`city` AS `city`,`p`.`district` AS `district`,`p`.`salary_min` AS `salary_min`,`p`.`salary_max` AS `salary_max`,`p`.`experience` AS `experience`,`p`.`publish_date` AS `publish_date`,`m`.`l1` AS `l1`,`m`.`l2` AS `l2`,`m`.`l3` AS `l3`,`m`.`code` AS `code` from (`job_positions` `p` left join `job_category_map` `m` on((`m`.`job_name` = `p`.`job_name`))) */;
-/*!50001 SET character_set_client      = @saved_cs_client */;
-/*!50001 SET character_set_results     = @saved_cs_results */;
-/*!50001 SET collation_connection      = @saved_col_connection */;
 /*!40103 SET TIME_ZONE=@OLD_TIME_ZONE */;
 
 /*!40101 SET SQL_MODE=@OLD_SQL_MODE */;
