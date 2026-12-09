@@ -4,6 +4,7 @@ import com.aidata.insights.common.api.ResultCode;
 import com.aidata.insights.common.exception.BizException;
 import com.aidata.insights.config.properties.SmsProperties;
 import com.aidata.insights.service.auth.ISmsSender;
+import com.aidata.insights.service.auth.support.SmsErrorMapper;
 import com.aliyun.dysmsapi20170525.Client;
 import com.aliyun.dysmsapi20170525.models.SendSmsRequest;
 import com.aliyun.dysmsapi20170525.models.SendSmsResponse;
@@ -48,14 +49,15 @@ public class AliyunSmsSender implements ISmsSender {
                         phone, bizCode,
                         response.getBody() == null ? null : response.getBody().getMessage(),
                         response.getBody() == null ? null : response.getBody().getRequestId());
-                throw new BizException(ResultCode.INTERNAL_ERROR, "验证码发送失败，请稍后重试");
+                // 频率/号码类错误透出可读提示，其余保持通用文案
+                throw SmsErrorMapper.toException(bizCode);
             }
             log.info("阿里云短信下发成功: phone={}, requestId={}", phone, response.getBody().getRequestId());
             return code;
         } catch (TeaException e) {
             // 网络异常、AK 无权限等，错误码在 e.getCode() 中
             log.error("阿里云短信调用异常: phone={}, errorCode={}, message={}", phone, e.getCode(), e.getMessage());
-            throw new BizException(ResultCode.INTERNAL_ERROR, "验证码发送失败，请稍后重试");
+            throw SmsErrorMapper.toException(e.getCode());
         } catch (Exception e) {
             log.error("阿里云短信调用异常: phone={}", phone, e);
             throw new BizException(ResultCode.INTERNAL_ERROR, "验证码发送失败，请稍后重试");

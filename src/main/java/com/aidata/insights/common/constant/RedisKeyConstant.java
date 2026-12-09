@@ -101,42 +101,71 @@ public final class RedisKeyConstant {
     private RedisKeyConstant() {
     }
 
+    /**
+     * 验证码 key：手机号
+     */
     public static String verifyCode(String phone) {
         return VERIFY_CODE_PREFIX + phone;
     }
 
+    /**
+     * 验证码重发节流 key：手机号
+     */
     public static String verifyCodeResend(String phone) {
         return VERIFY_CODE_RESEND_PREFIX + phone;
     }
 
+    /**
+     * 验证码每日发送次数 key：手机号
+     */
     public static String verifyCodeDaily(String phone) {
         return VERIFY_CODE_DAILY_PREFIX + phone;
     }
 
+    /**
+     * 验证码校验失败次数 key：手机号
+     */
     public static String verifyCodeFail(String phone) {
         return VERIFY_CODE_FAIL_PREFIX + phone;
     }
 
+    /**
+     * 验证码请求次数（IP 维度）key：IP
+     */
     public static String verifyCodeIp(String ip) {
         return VERIFY_CODE_IP_PREFIX + ip;
     }
 
+    /**
+     * 登录失败次数 key：手机号
+     */
     public static String loginFail(String phone) {
         return LOGIN_FAIL_PREFIX + phone;
     }
 
+    /**
+     * 已注销令牌黑名单 key：令牌
+     */
     public static String tokenBlacklist(String token) {
         return TOKEN_BLACKLIST_PREFIX + token;
     }
 
+    /**
+     * 岗位详情 key：岗位 ID
+     */
     public static String jobDetail(String id) {
         return JOB_DETAIL_PREFIX + id;
     }
-
+    /**
+     * 用户收藏岗位 ID 集合（Redis Set）key：用户 ID
+     */
     public static String userFavorites(Long userId) {
         return USER_FAVORITE_PREFIX + userId;
     }
 
+    /**
+     * AI 会话消息序号 key：会话内部主键
+     */
     public static String aiConversationSeq(Long conversationPk) {
         return AI_CONVERSATION_SEQ_PREFIX + conversationPk;
     }

@@ -68,7 +68,7 @@ public class AiChatServiceImpl implements IAiChatService {
     private static final String SCENE_SKILL = "skill";
     private static final String SCENE_JD = "jd";
 
-    /** 会话标题取首条用户输入的前 24 个字 */
+    /** 会话标题取首条用户输入的前 10 个字 */
     private static final int TITLE_MAX_LENGTH = 10;
 
     /** 会话 ID 长度 */
@@ -611,7 +611,7 @@ public class AiChatServiceImpl implements IAiChatService {
                 sentenceEnd = index;
             }
         }
-        String sentence = sentenceEnd > 0 ? text.substring(5, sentenceEnd) : text;
+        String sentence = sentenceEnd > 0 ? text.substring(0, sentenceEnd) : text;
         return sentence.length() <= TITLE_MAX_LENGTH
                 ? sentence
                 : sentence.substring(0, TITLE_MAX_LENGTH) + "…";

@@ -70,7 +70,7 @@ public class JobPositionServiceImpl implements IJobPositionService {
         List<String> skills = loadIntentionSkills();
 
         // 首屏不传 seed 时由服务端生成，随响应返回给前端翻页复用
-        long seed = query.getSeed() != null ? query.getSeed() : ThreadLocalRandom.current().nextLong();
+        long seed = query.getSeed() != null ? query.getSeed() : ThreadLocalRandom.current().nextLong(1_000_000_000L);
 
         Page<JobPosition> page = new Page<>(query.getPage(), query.getSize());
         // 关闭自动 count：抽样窗口会截断结果，需单独统计筛选后的总数

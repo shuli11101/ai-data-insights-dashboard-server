@@ -4,6 +4,7 @@ import com.aidata.insights.common.api.ResultCode;
 import com.aidata.insights.common.exception.BizException;
 import com.aidata.insights.config.properties.SmsProperties;
 import com.aidata.insights.service.auth.ISmsSender;
+import com.aidata.insights.service.auth.support.SmsErrorMapper;
 import com.aliyun.dypnsapi20170525.Client;
 import com.aliyun.dypnsapi20170525.models.SendSmsVerifyCodeRequest;
 import com.aliyun.dypnsapi20170525.models.SendSmsVerifyCodeResponse;
@@ -68,7 +69,8 @@ public class AliyunSmsAuthSender implements ISmsSender {
                         phone, bizCode,
                         response.getBody() == null ? null : response.getBody().getMessage(),
                         response.getBody() == null ? null : response.getBody().getRequestId());
-                throw new BizException(ResultCode.INTERNAL_ERROR, "验证码发送失败，请稍后重试");
+                // 频率/号码类错误透出可读提示，其余保持通用文案
+                throw SmsErrorMapper.toException(bizCode);
             }
 
             String issuedCode = response.getBody().getModel() == null
@@ -78,7 +80,7 @@ public class AliyunSmsAuthSender implements ISmsSender {
             return StringUtils.hasText(issuedCode) ? issuedCode : code;
         } catch (TeaException e) {
             log.error("阿里云短信认证调用异常: phone={}, errorCode={}, message={}", phone, e.getCode(), e.getMessage());
-            throw new BizException(ResultCode.INTERNAL_ERROR, "验证码发送失败，请稍后重试");
+            throw SmsErrorMapper.toException(e.getCode());
         } catch (Exception e) {
             log.error("阿里云短信认证调用异常: phone={}", phone, e);
             throw new BizException(ResultCode.INTERNAL_ERROR, "验证码发送失败，请稍后重试");

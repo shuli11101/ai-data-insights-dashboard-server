@@ -108,11 +108,17 @@ public class VerifyCodeServiceImpl implements IVerifyCodeService {
         }
     }
 
+    /**
+     * IP 维度限流
+     * 防止换号暴力攻击
+     */
     private void limitByIp(String clientIp) {
         if (!StringUtils.hasText(clientIp)) {
             return;
         }
         String ipKey = RedisKeyConstant.verifyCodeIp(clientIp);
+
+        // 调用 Redis 的 INCR 命令，是原子化的
         long count = redisService.increment(ipKey, 1);
         if (count == 1) {
             redisService.expire(ipKey, Duration.ofHours(1));
@@ -123,17 +129,23 @@ public class VerifyCodeServiceImpl implements IVerifyCodeService {
         }
     }
 
+    /**
+     * 手机号每日上限
+     */
     private void limitDaily(String phone) {
         String dailyKey = RedisKeyConstant.verifyCodeDaily(phone);
         long count = redisService.increment(dailyKey, 1);
         if (count == 1) {
-            redisService.expire(dailyKey, Duration.ofDays(1));
+            redisService.expire(dailyKey, Duration.ofHours(12));
         }
         if (count > smsProperties.getDailyLimit()) {
             throw new BizException(ResultCode.SMS_DAILY_LIMIT);
         }
     }
 
+    /**
+     * 生成验证码
+     */
     private String generateCode() {
         StringBuilder code = new StringBuilder(smsProperties.getCodeLength());
         for (int i = 0; i < smsProperties.getCodeLength(); i++) {
