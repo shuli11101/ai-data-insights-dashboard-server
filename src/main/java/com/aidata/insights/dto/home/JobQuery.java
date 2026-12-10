@@ -25,6 +25,11 @@ public class JobQuery {
     @Schema(description = "经验上限（年）", example = "3")
     private Integer experienceMax;
 
+    @Schema(allowableValues = {"graduate", "internship"})
+    private String experienceType;
+
+    private String degree;
+
     @Schema(description = "薪资下限（K）", example = "10")
     private Integer salaryMin;
 

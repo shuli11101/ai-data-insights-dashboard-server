@@ -141,10 +141,11 @@ public class AiConversationServiceImpl implements IAiConversationService {
     }
 
     /**
-     * type 不落库，按 scene 推导：chat 是多轮对话，其余都是单轮分析
+     * type 不落库，chat 和 jobSearch 支持多轮对话。
      */
     private String resolveType(String scene) {
-        return SCENE_CHAT.equals(scene) ? TYPE_MULTI : TYPE_SINGLE;
+        return SCENE_CHAT.equals(scene) || AiChatServiceImpl.SCENE_JOB_SEARCH.equals(scene)
+                ? TYPE_MULTI : TYPE_SINGLE;
     }
 
     /**

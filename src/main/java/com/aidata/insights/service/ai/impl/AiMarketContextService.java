@@ -357,7 +357,7 @@ public class AiMarketContextService {
     /**
      * 抽取城市：取输入中出现位置最靠前的那个，同一位置取更长的城市名
      */
-    private String extractCity(String text) {
+    String extractCity(String text) {
         String matched = null;
         int earliest = Integer.MAX_VALUE;
         for (String city : cities()) {

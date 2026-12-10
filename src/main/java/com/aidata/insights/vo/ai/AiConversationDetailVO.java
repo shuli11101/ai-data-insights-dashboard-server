@@ -10,7 +10,7 @@ import java.util.List;
 /**
  * AI 会话详情
  *
- * <p>字段与前端 {@code ConversationDetail} 一一对应；type 由 scene 推导（chat 为 multi），库中无对应列。</p>
+ * <p>type 由 scene 推导，库中无对应列。</p>
  */
 @Data
 @Schema(description = "AI 会话详情")
@@ -19,7 +19,7 @@ public class AiConversationDetailVO {
     @Schema(description = "会话 ID", example = "c-mw6fs2hoea60467f")
     private String conversationId;
 
-    @Schema(description = "会话类型：chat 为 multi，其余为 single", example = "multi")
+    @Schema(description = "会话类型：chat 和 jobSearch 为 multi", example = "multi")
     private String type;
 
     @Schema(description = "业务场景", example = "chat")

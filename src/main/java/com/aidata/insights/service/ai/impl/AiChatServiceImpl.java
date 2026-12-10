@@ -34,6 +34,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
 /**
@@ -67,6 +68,7 @@ public class AiChatServiceImpl implements IAiChatService {
     private static final String SCENE_CHAT = "chat";
     private static final String SCENE_SKILL = "skill";
     private static final String SCENE_JD = "jd";
+    static final String SCENE_JOB_SEARCH = "jobSearch";
 
     /** 会话标题取首条用户输入的前 10 个字 */
     private static final int TITLE_MAX_LENGTH = 10;
@@ -87,7 +89,7 @@ public class AiChatServiceImpl implements IAiChatService {
     private static final String BUSY_MESSAGE = "当前使用人数较多，请稍后再试";
 
     /** 自动场景名：match 只能由 /ai/match 使用；drawer / interpret 已下线，interpret 更名为 jdDesc */
-    private static final Set<String> SCENES = Set.of("jdDesc", "skill", "jd", SCENE_CHAT);
+    private static final Set<String> SCENES = Set.of("jdDesc", "skill", "jd", SCENE_CHAT, SCENE_JOB_SEARCH);
 
     /** 前端历史版本可能传数字编码：1=jdDesc 2=skill 3=jd 4=chat（0 原为 drawer，已下线） */
     private static final Map<String, String> SCENE_CODES = Map.of(
@@ -119,6 +121,7 @@ public class AiChatServiceImpl implements IAiChatService {
 
     /** 行情数据注入：把数据库聚合结果拼成补充信息，交给模型转述 */
     private final AiMarketContextService aiMarketContextService;
+    private final AiJobSearchService aiJobSearchService;
 
     /**
      * 流式对话入口
@@ -141,6 +144,7 @@ public class AiChatServiceImpl implements IAiChatService {
 
         // 从用户传过来的 request 中获取场景或对应消息
         String scene = resolveScene(request.getScene());
+        boolean jobSearch = SCENE_JOB_SEARCH.equals(scene);
 
         // 将前端传过来的消息转换成统一格式
         List<AiChatMessage> messages = resolveMessages(request);
@@ -155,6 +159,9 @@ public class AiChatServiceImpl implements IAiChatService {
                 scene,
                 request.getConversationId(),
                 messages.get(0).getContent());
+        if ((jobSearch || SCENE_JOB_SEARCH.equals(conversation.getScene())) && !scene.equals(conversation.getScene())) {
+            throw new BizException(ResultCode.BAD_REQUEST, "岗位问答请使用新的会话");
+        }
 
         // 如果不是技能或 JD 拆解，则先保存会话和消息，否则要等到流式成功后再保存
         if (!saveOnSuccess) {
@@ -178,7 +185,7 @@ public class AiChatServiceImpl implements IAiChatService {
         }
 
         // 组装消息，将历史消息和额外消息（例如岗位详情，求职者信息等）组装成 AI 调用需要的格式
-        List<Map<String, String>> payload = buildPayload(messages, context);
+        List<Map<String, String>> payload = jobSearch ? List.of() : buildPayload(messages, context, true);
 
         // 创建 SseEmitter 并设置超时时间
         SseEmitter emitter = aiStreamClient.newEmitter();
@@ -236,17 +243,24 @@ public class AiChatServiceImpl implements IAiChatService {
         try {
             aiStreamExecutor.execute(() -> {
                 try {
-                    // 调用 FastAPI 流式接口，发送请求并获取响应内容
-                    aiStreamClient.stream(
-                            userId,
-                            conversation.getConversationId(),
-                            traceId,
-                            conversation.getScene(),
-                            payload,
-                            delta -> {
-                                answer.append(delta);
-                                aiStreamClient.sendData(emitter, Map.of("content", delta));
-                            });
+                    Consumer<String> emitDelta = delta -> {
+                        answer.append(delta);
+                        aiStreamClient.sendData(emitter, Map.of("content", delta));
+                    };
+                    if (jobSearch) {
+                        String question = messages.get(messages.size() - 1).getContent();
+                        AiJobSearchService.SearchResult result = aiJobSearchService.search(question, request.getCity(), request.getKeywords());
+                        if (result.emptyResponse() != null) {
+                            emitDelta.accept(result.emptyResponse());
+                        } else {
+                            aiStreamClient.stream(userId, conversation.getConversationId(), traceId, scene,
+                                    buildPayload(messages, result.context(), false), emitDelta);
+                            emitDelta.accept(result.sources());
+                        }
+                    } else {
+                        aiStreamClient.stream(userId, conversation.getConversationId(), traceId,
+                                conversation.getScene(), payload, emitDelta);
+                    }
 
                     // 流式完成，标记正常结束
                     finishedNormally.set(true);
@@ -396,11 +410,12 @@ public class AiChatServiceImpl implements IAiChatService {
      * 3. 处理历史消息，将历史消息以 key: value 形式组成，再放进 payload
      * 4. 返回payload
      */
-    private List<Map<String, String>> buildPayload(List<AiChatMessage> messages, String context) {
+    private List<Map<String, String>> buildPayload(
+            List<AiChatMessage> messages, String context, boolean useSystemPromptOverride) {
         List<Map<String, String>> payload = new ArrayList<>(messages.size() + 1);
 
         // 如果有提示词，将提示词放进payload
-        if (StringUtils.hasText(aiProperties.getSystemPrompt())) {
+        if (useSystemPromptOverride && StringUtils.hasText(aiProperties.getSystemPrompt())) {
             Map<String, String> system = new LinkedHashMap<>();
             system.put("role", ROLE_SYSTEM);
             system.put("content", aiProperties.getSystemPrompt());

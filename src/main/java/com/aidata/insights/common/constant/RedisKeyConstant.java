@@ -52,7 +52,7 @@ public final class RedisKeyConstant {
     /**
      * 岗位详情
      */
-    public static final String JOB_DETAIL_PREFIX = "job:detail:";
+    public static final String JOB_DETAIL_PREFIX = "job:detail:v2:";
     public static final int JOB_DETAIL_PREFIX_TTL = 60 * 60 * 24;
 
     /**

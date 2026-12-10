@@ -26,6 +26,59 @@ import java.util.List;
 @Mapper
 public interface JobPositionMapper extends BaseMapper<JobPosition> {
 
+    String JOB_FILTERS = """
+            <where>
+                <if test="q.jobName != null and q.jobName != ''">
+                    AND job_name LIKE CONCAT('%', #{q.jobName}, '%')
+                </if>
+                <if test="q.keyword != null and q.keyword != ''">
+                    AND job_name LIKE CONCAT('%', #{q.keyword}, '%')
+                </if>
+                <if test="q.city != null and q.city != ''">
+                    AND city = #{q.city}
+                </if>
+                <if test="q.salaryMax != null">
+                    AND salary_min &lt;= #{q.salaryMax}
+                </if>
+                <if test="q.salaryMin != null">
+                    AND salary_max &gt;= #{q.salaryMin}
+                </if>
+                <if test="q.degree != null and q.degree != '' and q.degree != '不限'">
+                    AND TRIM(degree) = #{q.degree}
+                </if>
+                <choose>
+                    <when test="q.experienceType == 'graduate'">
+                        AND TRIM(experience) IN ('在校/应届', '在校生/应届生', '应届生', '应届')
+                    </when>
+                    <when test="q.experienceType == 'internship'">
+                        AND TRIM(experience) = '实习'
+                    </when>
+                    <when test="q.experienceMin != null or q.experienceMax != null">
+                        AND (
+                            TRIM(experience) IN ('经验不限', '无需经验')
+                            OR (
+                                TRIM(experience) REGEXP '^([0-9]+-[0-9]+年|[0-9]+年(以内|以上|经验)?)$'
+                                <if test="q.experienceMax != null">
+                                    AND (
+                                        TRIM(experience) LIKE '%以内'
+                                        OR CAST(REGEXP_SUBSTR(TRIM(experience), '^[0-9]+') AS UNSIGNED)
+                                            &lt;= #{q.experienceMax}
+                                    )
+                                </if>
+                                <if test="q.experienceMin != null">
+                                    AND (
+                                        TRIM(experience) LIKE '%以上'
+                                        OR CAST(REGEXP_SUBSTR(TRIM(experience), '[0-9]+(?=年)') AS UNSIGNED)
+                                            &gt;= #{q.experienceMin}
+                                    )
+                                </if>
+                            )
+                        )
+                    </when>
+                </choose>
+            </where>
+            """;
+
     /**
      * 按平均薪资（salary_min / salary_max 的中值）分箱统计岗位数量
      *
@@ -184,23 +237,7 @@ public interface JobPositionMapper extends BaseMapper<JobPosition> {
                 SELECT id, job_name, company, city, district, salary_min, salary_max, salary_desc,
                        experience, degree, skill_tags, tags_all, publish_date, crawled_at
                 FROM job_positions_v2
-                <where>
-                    <if test="q.jobName != null and q.jobName != ''">
-                        AND job_name LIKE CONCAT('%', #{q.jobName}, '%')
-                    </if>
-                    <if test="q.keyword != null and q.keyword != ''">
-                        AND job_name LIKE CONCAT('%', #{q.keyword}, '%')
-                    </if>
-                    <if test="q.city != null and q.city != ''">
-                        AND city = #{q.city}
-                    </if>
-                    <if test="q.salaryMax != null">
-                        AND salary_min &lt;= #{q.salaryMax}
-                    </if>
-                    <if test="q.salaryMin != null">
-                        AND salary_max &gt;= #{q.salaryMin}
-                    </if>
-                </where>
+                """ + JOB_FILTERS + """
                 ORDER BY id DESC
                 LIMIT #{window}
             ) t
@@ -234,23 +271,7 @@ public interface JobPositionMapper extends BaseMapper<JobPosition> {
     @Select("""
             <script>
             SELECT COUNT(*) FROM job_positions_v2
-            <where>
-                <if test="q.jobName != null and q.jobName != ''">
-                    AND job_name LIKE CONCAT('%', #{q.jobName}, '%')
-                </if>
-                <if test="q.keyword != null and q.keyword != ''">
-                    AND job_name LIKE CONCAT('%', #{q.keyword}, '%')
-                </if>
-                <if test="q.city != null and q.city != ''">
-                    AND city = #{q.city}
-                </if>
-                <if test="q.salaryMax != null">
-                    AND salary_min &lt;= #{q.salaryMax}
-                </if>
-                <if test="q.salaryMin != null">
-                    AND salary_max &gt;= #{q.salaryMin}
-                </if>
-            </where>
+            """ + JOB_FILTERS + """
             </script>
             """)
     long countRecommended(@Param("q") JobQuery q);

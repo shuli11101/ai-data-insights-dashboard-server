@@ -1,6 +1,7 @@
 package com.aidata.insights.dto.ai;
 
 import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
 
@@ -25,7 +26,7 @@ public class AiChatRequest {
     @Size(max = 64, message = "会话 ID 过长")
     private String conversationId;
 
-    @Schema(description = "业务场景：jdDesc / skill / jd / chat", example = "jd")
+    @Schema(description = "业务场景：jdDesc / skill / jd / chat / jobSearch", example = "jobSearch")
     @Size(max = 32, message = "场景标识过长")
     private String scene;
 
@@ -39,6 +40,14 @@ public class AiChatRequest {
     @Schema(description = "补充信息（岗位详情、求职者信息等），拼在本轮用户输入之后")
     @Size(max = 8000, message = "补充信息不能超过 8000 字")
     private String context;
+
+    @Schema(description = "岗位问答的精确城市筛选，使用岗位表中的城市名", example = "北京")
+    @Size(max = 50)
+    private String city;
+
+    @Schema(description = "岗位问答的检索词，未提供时从本轮问题提取")
+    @Size(max = 6)
+    private List<@NotBlank @Size(max = 32) String> keywords;
 
     /**
      * 兼容字段：旧调用方用 content 传单轮输入

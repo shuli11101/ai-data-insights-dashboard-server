@@ -91,4 +91,8 @@ public class JobPosition implements Serializable {
      * JD 抓取时间（v2 新增列 jd_fetched_at），仅后端使用，不对外返回
      */
     private LocalDateTime jdFetchedAt;
+
+    /** 采集时记录的原始招聘页地址。 */
+    @TableField("source_url")
+    private String sourceUrl;
 }

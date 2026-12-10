@@ -37,6 +37,23 @@ server  Spring Boot :8081    context-path = /api
 
 AI 对话使用 SSE 流式返回，帧格式固定：首帧 `conversationId` → `content` 增量 → `[DONE]`，异常为 `error`。
 
+### 岗位问答
+
+登录后向 `POST /api/ai/chat` 发送以下 JSON，并携带 `Authorization: Bearer <token>`。
+
+```json
+{
+  "scene": "jobSearch",
+  "input": "北京有哪些岗位要求 Python 或数据看板经验？",
+  "city": "北京",
+  "keywords": ["Python", "数据看板"]
+}
+```
+
+`city` 和 `keywords` 可省略。后端会尝试从本轮问题识别城市和关键词。需要控制召回时，直接提供城市或最多 6 个关键词。多个词任一匹配即可进入候选，命中更多关键词和岗位标题的结果优先。继续追问时可沿用 `conversationId` 并通过 `messages` 发送上下文，最后一条用户消息用于本轮检索。
+
+检索直接读取 `job_positions_v2` 中有 JD 正文的岗位，每轮最多注入 5 条证据。爬虫写入的新正文在下次查询时即可参与检索。回答附候选岗位 ID，可用 `GET /api/home/jobDetail?id=<岗位 ID>` 查看。无匹配时服务直接返回提示。这一版使用 MySQL 关键词召回，部署时同时更新 server 和 ai-service。
+
 ## 技术栈
 
 - **后端**：Java 17、Spring Boot 3.5.16、MyBatis-Plus 3.5.18、Spring Security + JWT、MySQL 8.4、Redis 7、Knife4j

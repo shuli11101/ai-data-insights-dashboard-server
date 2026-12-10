@@ -1,7 +1,8 @@
 # 生产部署说明
 
-整套服务用 Docker Compose 编排：`nginx`（入口）→ `server`（业务）+ `ai-service`（AI 推理，仅内网），
-外加 `redis`（缓存）和 `minio`（头像存储）。数据库使用外部云 RDS，不在 compose 内。
+默认部署由 Docker Compose 启动 `nginx`（入口）、`server`（业务）、`ai-service`（AI 推理，仅内网）、
+`mysql`（业务数据库）和 `redis`（缓存）。如需使用外部云 RDS，按下文「方式二」调整配置。
+如果使用 Compose 内置的 MinIO 存储头像，启动时需启用 `s3` profile。
 
 ## 一、目录准备
 
@@ -113,6 +114,10 @@ docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build
 
 ```bash
 docker compose --env-file .env.prod -f docker-compose.prod.yml up -d --build server
+```
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile s3 up -d --build
 ```
 
 ## 六、验证

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.annotation.JsonFormat;
 import com.fasterxml.jackson.databind.PropertyNamingStrategies;
 import com.fasterxml.jackson.databind.annotation.JsonNaming;
 import io.swagger.v3.oas.annotations.media.Schema;
+import java.net.URI;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.util.List;
@@ -68,6 +69,9 @@ public class JobDetailVO {
     @Schema(description = "职位描述全文（JD），v2 数据为空时不下发", example = "岗位职责：...")
     private String jd;
 
+    @Schema(description = "原始招聘页 URL")
+    private String sourceUrl;
+
     /**
      * 当前登录用户是否已收藏，未登录时为 false
      */
@@ -77,8 +81,24 @@ public class JobDetailVO {
     public static JobDetailVO from(JobPosition e) {
         JobDetailVO v = new JobDetailVO();
         BeanUtils.copyProperties(e, v);
+        v.setSourceUrl(validSourceUrl(e.getSourceUrl()));
         return v;
     }
 
+    private static String validSourceUrl(String value) {
+        if (value == null || value.isBlank()) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(value.trim());
+            if (uri.getHost() != null && uri.getUserInfo() == null
+                    && ("https".equalsIgnoreCase(uri.getScheme()) || "http".equalsIgnoreCase(uri.getScheme()))) {
+                return uri.toString();
+            }
+        } catch (IllegalArgumentException ignored) {
+            // 原始数据中无效的链接不下发。
+        }
+        return null;
+    }
 
 }
