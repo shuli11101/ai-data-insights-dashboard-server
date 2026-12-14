@@ -52,7 +52,29 @@ AI 对话使用 SSE 流式返回，帧格式固定：首帧 `conversationId` →
 
 `city` 和 `keywords` 可省略。后端会尝试从本轮问题识别城市和关键词。需要控制召回时，直接提供城市或最多 6 个关键词。多个词任一匹配即可进入候选，命中更多关键词和岗位标题的结果优先。继续追问时可沿用 `conversationId` 并通过 `messages` 发送上下文，最后一条用户消息用于本轮检索。
 
-检索直接读取 `job_positions_v2` 中有 JD 正文的岗位，每轮最多注入 5 条证据。爬虫写入的新正文在下次查询时即可参与检索。回答附候选岗位 ID，可用 `GET /api/home/jobDetail?id=<岗位 ID>` 查看。无匹配时服务直接返回提示。这一版使用 MySQL 关键词召回，部署时同时更新 server 和 ai-service。
+关键词检索直接读取 `job_positions_v2` 中有 JD 正文的岗位，每轮最多注入 5 条证据。爬虫写入的新正文在下次查询时即可参与关键词检索。回答附候选岗位 ID，可用 `GET /api/home/jobDetail?id=<岗位 ID>` 查看。开启可选的向量召回后，普通岗位查询在关键词和同义词都未命中时会尝试查 Chroma。
+
+本地调试时，在 ai-service 的虚拟环境安装 `requirements-vector.txt`，启动 Chroma 并为它指定持久化目录。
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements-vector.txt
+.\.venv\Scripts\chroma.exe run --host 127.0.0.1 --port 8002 --path .chroma-data
+```
+
+在另一个终端为同步脚本配置 `MYSQL_HOST`、`MYSQL_PORT`、`MYSQL_DATABASE`、`MYSQL_USERNAME` 和 `MYSQL_PASSWORD`，然后在 ai-service 目录执行：
+
+```powershell
+.\.venv\Scripts\python.exe -m app.sync_job_vectors
+```
+
+在 FastAPI 和 Java 的运行环境都设置 `AI_VECTOR_ENABLED=true` 后重启服务。同步脚本默认连接本机 8002 端口，可用 `AI_CHROMA_HOST` 和 `AI_CHROMA_PORT` 覆盖。新 JD 写入后再次执行脚本即可更新索引。首次运行会下载 BGE 模型，`AI_EMBEDDING_CACHE` 可指定模型缓存位置。初始余弦相似度门槛为 0.62，可通过 `AI_VECTOR_MIN_SIMILARITY` 调整。
+
+生产部署时在 `.env.prod` 设置 `AI_VECTOR_ENABLED=true`，在 `deploy/` 执行：
+
+```bash
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile vector up -d --build
+docker compose --env-file .env.prod -f docker-compose.prod.yml --profile vector exec -T ai-service python -m app.sync_job_vectors
+```
 
 ## 技术栈
 

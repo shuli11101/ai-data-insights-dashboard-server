@@ -1,6 +1,8 @@
 package com.aidata.insights.service.ai;
 
 import com.aidata.insights.common.api.ResultCode;
+import com.aidata.insights.common.constant.RedisKeyConstant;
+import com.aidata.insights.common.redis.RedisService;
 import com.aidata.insights.common.exception.AiStreamException;
 import com.aidata.insights.common.exception.BizException;
 import com.aidata.insights.common.trace.TraceContext;
@@ -22,6 +24,9 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.time.Duration;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -49,6 +54,7 @@ public class AiStreamClient {
 
     /** JSON 序列化工具 */
     private final ObjectMapper objectMapper;
+    private final RedisService redisService;
 
     /** HTTP 客户端 */
     private HttpClient httpClient;
@@ -75,6 +81,98 @@ public class AiStreamClient {
      */
     public SseEmitter newEmitter() {
         return new SseEmitter(aiProperties.getStreamTimeout().toMillis());
+    }
+
+    /** 复用内部同步接口判断检索意图，调用方负责处理超时和无效分类。 */
+    public String classifyJobSearch(Long userId, String traceId, String question) throws Exception {
+        return postJson("/internal/report", traceId, Map.of(
+                "userId", userId, "scene", "jobSearchIntent", "payload", Map.of("question", question)))
+                .path("content").asText().trim();
+    }
+
+    /** 字段名与 FastAPI 的 JobRewriteResult 一致，便于直接解析 JSON。 */
+    public record JobRewriteResult(String intent, List<String> keywords, String rewrittenQuery,
+                                   List<List<String>> keywordGroups) {
+        // 旧版接口没有分组字段，统一转为空列表，方便后续直接判断 isEmpty()。
+        public JobRewriteResult {
+            if (keywordGroups == null) {
+                keywordGroups = List.of();
+            }
+        }
+
+        // 保留普通查询原来的三参数写法。
+        public JobRewriteResult(String intent, List<String> keywords, String rewrittenQuery) {
+            this(intent, keywords, rewrittenQuery, List.of());
+        }
+    }
+
+    /** 发送用户原话，获取检索意图、扩展关键词和改写后的问题。 */
+    public JobRewriteResult rewriteJobQuery(String traceId, String question) throws Exception {
+        // 改写只依赖本轮问题。去掉首尾空格，用摘要避免把原话放进 Redis 键名。（生成缓存key）
+        String query = question.trim();
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(query.getBytes(StandardCharsets.UTF_8));
+        String key = RedisKeyConstant.aiJobRewrite(HexFormat.of().formatHex(hash));
+        try {
+            var cached = redisService.get(key, JobRewriteResult.class);
+            if (cached.isPresent()) {
+                return cached.get();
+            }
+        } catch (RuntimeException e) {
+            log.warn("读取岗位改写缓存失败，继续请求模型: traceId={}", traceId);
+        }
+
+        JsonNode response = postJson("/internal/jobs/rewrite", traceId, Map.of("query", query));
+        JobRewriteResult result = objectMapper.treeToValue(response, JobRewriteResult.class);
+        // 只缓存检索条件，岗位仍按每次请求实时查询。
+        if ("SEARCH".equals(result.intent())) {
+            try {
+                redisService.set(key, result, Duration.ofHours(1));
+            } catch (RuntimeException e) {
+                log.warn("写入岗位改写缓存失败，直接使用本次结果: traceId={}", traceId);
+            }
+        }
+        return result;
+    }
+
+    /** 只有明确开启时才调用向量服务，保持本地关键词检索可独立使用。 */
+    public List<VectorHit> searchJobVectors(String question, String city) {
+        if (!aiProperties.isVectorEnabled()) {
+            return List.of();
+        }
+        try {
+            Map<String, String> payload = new LinkedHashMap<>();
+            payload.put("query", question.substring(0, Math.min(2048, question.length())));
+            if (city != null) {
+                payload.put("city", city);
+            }
+            return objectMapper.readerForListOf(VectorHit.class)
+                    .readValue(postJson("/internal/jobs/vector-search", TraceContext.currentOrNew(), payload).path("hits"));
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+            return List.of();
+        } catch (Exception e) {
+            log.warn("JD 向量召回暂不可用: error={}", e.getClass().getSimpleName());
+            return List.of();
+        }
+    }
+
+    public record VectorHit(long jobId, String excerpt, double similarity) {
+    }
+
+    private JsonNode postJson(String path, String traceId, Map<String, ?> payload) throws Exception {
+        String body = objectMapper.writeValueAsString(payload);
+        HttpRequest request = HttpRequest.newBuilder(URI.create(aiProperties.getBaseUrl() + path))
+                .timeout(Duration.ofSeconds(8))
+                .header("Content-Type", "application/json")
+                .header("X-Internal-Token", aiProperties.getInternalToken())
+                .header(TraceContext.HEADER, traceId)
+                .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
+                .build();
+        HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
+        if (response.statusCode() != 200) {
+            throw new IllegalStateException("AI 同步接口返回 HTTP " + response.statusCode());
+        }
+        return objectMapper.readTree(response.body());
     }
 
     /**

@@ -122,6 +122,7 @@ public class AiChatServiceImpl implements IAiChatService {
     /** 行情数据注入：把数据库聚合结果拼成补充信息，交给模型转述 */
     private final AiMarketContextService aiMarketContextService;
     private final AiJobSearchService aiJobSearchService;
+    private final AiJobSearchIntentService aiJobSearchIntentService;
 
     /**
      * 流式对话入口
@@ -163,13 +164,18 @@ public class AiChatServiceImpl implements IAiChatService {
             throw new BizException(ResultCode.BAD_REQUEST, "岗位问答请使用新的会话");
         }
 
+        // 用本轮消息序号保护检索条件，避免并发旧请求覆盖最新条件。
+        final int searchSequence;
         // 如果不是技能或 JD 拆解，则先保存会话和消息，否则要等到流式成功后再保存
         if (!saveOnSuccess) {
             // 将会话id,user_id, scene 这些会话场景数据存进数据库
             persistConversation(conversation);
 
             // 将用户和会话消息通过会话id写入历史
-            appendHistory(conversation.getId(), messages);
+            int lastSequence = appendHistory(conversation.getId(), messages);
+            searchSequence = jobSearch && lastSequence < 0 ? nextSeq(conversation.getId()) : lastSequence;
+        } else {
+            searchSequence = -1;
         }
 
         // 行情数据注入：仅 skill 场景，前端已显式传 context 时不覆盖
@@ -248,14 +254,24 @@ public class AiChatServiceImpl implements IAiChatService {
                         aiStreamClient.sendData(emitter, Map.of("content", delta));
                     };
                     if (jobSearch) {
-                        String question = messages.get(messages.size() - 1).getContent();
-                        AiJobSearchService.SearchResult result = aiJobSearchService.search(question, request.getCity(), request.getKeywords());
-                        if (result.emptyResponse() != null) {
-                            emitDelta.accept(result.emptyResponse());
+                        // 问候、歧义和范围外问题直接回复，只有明确的岗位查询才读取 JD。
+                        var intent = aiJobSearchIntentService.decide(userId, conversation.getId(), traceId, messages,
+                                request.getCity());
+                        if (intent.reply() != null) {
+                            emitDelta.accept(intent.reply());
                         } else {
-                            aiStreamClient.stream(userId, conversation.getConversationId(), traceId, scene,
-                                    buildPayload(messages, result.context(), false), emitDelta);
-                            emitDelta.accept(result.sources());
+                            var result = intent.criteria() == null
+                                    ? aiJobSearchService.search(intent.query(), intent.city(), request.getKeywords(),
+                                            intent.candidateIds(), intent.rewrite())
+                                    : aiJobSearchService.search(intent.criteria());
+                            aiJobSearchIntentService.remember(conversation.getId(), searchSequence, result);
+                            if (result.emptyResponse() != null) {
+                                emitDelta.accept(result.emptyResponse());
+                            } else {
+                                aiStreamClient.stream(userId, conversation.getConversationId(), traceId, scene,
+                                        buildPayload(messages, result.context(), false), emitDelta);
+                                emitDelta.accept(result.sources());
+                            }
                         }
                     } else {
                         aiStreamClient.stream(userId, conversation.getConversationId(), traceId,
@@ -539,27 +555,31 @@ public class AiChatServiceImpl implements IAiChatService {
      * @param conversationPk 会话主键，也就是表中的 id
      * @param messages       历史消息
      */
-    private void appendHistory(Long conversationPk, List<AiChatMessage> messages) {
+    private int appendHistory(Long conversationPk, List<AiChatMessage> messages) {
         // 计算已存储的消息数量
         long stored = aiMessageMapper.selectCount(Wrappers.<AiMessage>lambdaQuery()
                 .eq(AiMessage::getConversationPk, conversationPk));
         
-        // 如果数据库存的更多，说明有截断，先保存住最新的
-        if (stored > messages.size()) {
-            log.warn("历史条数不一致，可能前端截断: conversationPk={}, stored={}, size={}",
+        // 截短后的窗口长度可能刚好等于已存条数，仍需追加本轮提问。
+        if (stored >= messages.size()) {
+            log.debug("收到截短的聊天历史: conversationPk={}, stored={}, size={}",
                     conversationPk, stored, messages.size());
             // 至少保住本轮提问
             AiChatMessage last = messages.get(messages.size() - 1);
-            saveMessage(conversationPk, nextSeq(conversationPk), last.getRole(), last.getContent());
-            return;
+            int sequence = nextSeq(conversationPk);
+            saveMessage(conversationPk, sequence, last.getRole(), last.getContent());
+            return sequence;
         }
 
         // 计算需要补存的消息数量，算出要从哪里开始补，并通过for循环补存
         int start = (int) stored;
+        int lastSequence = -1;
         for (int i = start; i < messages.size(); i++) {
             AiChatMessage message = messages.get(i);
-            saveMessage(conversationPk, nextSeq(conversationPk), message.getRole(), message.getContent());
+            lastSequence = nextSeq(conversationPk);
+            saveMessage(conversationPk, lastSequence, message.getRole(), message.getContent());
         }
+        return lastSequence;
     }
 
     /**

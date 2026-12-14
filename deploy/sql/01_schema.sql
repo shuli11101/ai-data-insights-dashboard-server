@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS skill_dict (
     category  VARCHAR(16) NOT NULL COMMENT 'lang/db/framework/tool/business/soft/cert',
     tag_count INT         NOT NULL DEFAULT 0 COMMENT '映射到该技能的原始标签数',
     job_count INT         NOT NULL DEFAULT 0 COMMENT '引用该技能的岗位数',
+    ai_description VARCHAR(500) DEFAULT NULL COMMENT 'AI生成的技能描述，用于增强向量语义检索',
     PRIMARY KEY (code),
     UNIQUE KEY uk_name (name)
 ) ENGINE = InnoDB

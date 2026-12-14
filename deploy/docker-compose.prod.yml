@@ -62,6 +62,8 @@ services:
       # 本地目录名不一致时，用 .env.prod 里的 AI_SERVICE_CONTEXT 覆盖
       context: ${AI_SERVICE_CONTEXT:-../../ai-service}
       dockerfile: Dockerfile
+      args:
+        INSTALL_VECTOR_DEPS: ${AI_VECTOR_ENABLED:-false}
     image: ai-data-insights-ai:latest
     container_name: ai-insights-ai
     restart: unless-stopped
@@ -69,6 +71,11 @@ services:
       - .env.prod
     environment:
       AI_PROVIDER: deepseek
+      AI_CHROMA_HOST: chroma
+      AI_CHROMA_PORT: "8000"
+      AI_EMBEDDING_CACHE: /models
+    volumes:
+      - embedding-models:/models
     healthcheck:
       test: ["CMD-SHELL", "python -c \"import urllib.request;urllib.request.urlopen('http://127.0.0.1:8000/healthz')\""]
       interval: 30s
@@ -160,10 +167,22 @@ services:
     networks:
       - backend
 
+  # 可选 JD 向量索引，只接受 Compose 内网的访问。
+  chroma:
+    profiles: ["vector"]
+    image: chromadb/chroma:1.5.9
+    restart: unless-stopped
+    volumes:
+      - chroma-data:/data
+    networks:
+      - backend
+
 volumes:
   mysql-data:
   redis-data:
   minio-data:
+  chroma-data:
+  embedding-models:
 
 networks:
   backend:

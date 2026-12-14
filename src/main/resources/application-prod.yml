@@ -20,7 +20,7 @@ spring:
 # 生产环境头像必须存对象存储，默认 s3；缺 endpoint/ak/sk/bucket 时启动直接报错，避免误落本地磁盘
 app:
   upload:
-    storage-type: ${UPLOAD_STORAGE_TYPE:s3}
+    storage-type: ${UPLOAD_STORAGE_TYPE:s3}1
 
 mybatis-plus:
   configuration:

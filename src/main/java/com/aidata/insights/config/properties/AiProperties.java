@@ -38,6 +38,9 @@ public class AiProperties {
      */
     private Duration streamTimeout = Duration.ofSeconds(180);
 
+    /** 关键词未命中时是否请求 FastAPI 的 JD 向量检索。 */
+    private boolean vectorEnabled;
+
     /**
      * 每次带给模型的历史消息条数上限
      */

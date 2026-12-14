@@ -199,6 +199,7 @@ CREATE TABLE `skill_dict` (
   `category` varchar(16) NOT NULL,
   `tag_count` int NOT NULL DEFAULT '0',
   `job_count` int NOT NULL DEFAULT '0',
+  `ai_description` varchar(500) DEFAULT NULL COMMENT 'AI生成的技能描述，用于增强向量语义检索',
   PRIMARY KEY (`code`),
   UNIQUE KEY `uk_name` (`name`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci;

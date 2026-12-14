@@ -170,6 +170,15 @@ public final class RedisKeyConstant {
         return AI_CONVERSATION_SEQ_PREFIX + conversationPk;
     }
 
+    public static String aiJobSearchCriteria(Long conversationPk) {
+        return "ai:job-search:criteria:" + conversationPk;
+    }
+
+    /** 改写格式或提示词变化时可升级版本，避免复用旧结果。 */
+    public static String aiJobRewrite(String questionHash) {
+        return "ai:job:rewrite:v1:" + questionHash;
+    }
+
     /**
      * 行情快照 key：城市或方向为空时用 * 占位，避免不同维度拼出同一个 key
      */

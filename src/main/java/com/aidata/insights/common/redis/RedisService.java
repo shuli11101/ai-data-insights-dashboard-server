@@ -6,11 +6,13 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
+import org.springframework.data.redis.core.script.DefaultRedisScript;
 import org.springframework.stereotype.Component;
 import org.springframework.util.StringUtils;
 
 import java.time.Duration;
 import java.util.Collection;
+import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 
@@ -31,6 +33,15 @@ import java.util.concurrent.TimeUnit;
 @RequiredArgsConstructor
 public class RedisService {
 
+    private static final DefaultRedisScript<Long> SET_IF_NEWER = new DefaultRedisScript<>("""
+            local current = redis.call('GET', KEYS[1])
+            if current and cjson.decode(current).sequence >= tonumber(ARGV[1]) then
+                return 0
+            end
+            redis.call('SET', KEYS[1], ARGV[2], 'PX', ARGV[3])
+            return 1
+            """, Long.class);
+
     private final StringRedisTemplate stringRedisTemplate;
 
     private final ObjectMapper objectMapper;
@@ -47,6 +58,12 @@ public class RedisService {
      */
     public void set(String key, Object value, Duration ttl) {
         stringRedisTemplate.opsForValue().set(key, serialize(value), ttl);
+    }
+
+    /** 按序号保存 JSON 状态，防止较早的异步请求覆盖较新的结果。对象须包含 sequence 字段。 */
+    public void setIfNewer(String key, int sequence, Object value, Duration ttl) {
+        stringRedisTemplate.execute(SET_IF_NEWER, List.of(key), Integer.toString(sequence), serialize(value),
+                Long.toString(ttl.toMillis()));
     }
 
     /**

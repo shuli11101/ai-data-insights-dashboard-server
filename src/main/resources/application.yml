@@ -155,6 +155,7 @@ app:
     connect-timeout: 5s
     # 流式超时需大于 FastAPI 侧 request-timeout
     stream-timeout: 180s
+    vector-enabled: ${AI_VECTOR_ENABLED:false}
     # 每次带入模型的历史消息条数
     max-history-messages: 20
     # 系统提示词默认由 FastAPI 按 scene 下发（app/prompts.py）；仅在需要紧急覆盖时取消注释
