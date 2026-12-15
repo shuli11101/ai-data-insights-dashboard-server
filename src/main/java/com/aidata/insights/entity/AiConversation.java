@@ -40,6 +40,12 @@ public class AiConversation implements Serializable {
 
     private String clientIp;
 
+    // 滑动窗口之外的历史摘要，尚未生成时为 null。
+    private String summary;
+
+    // 最后一条已总结的消息序号（含），null 与序号 0 含义不同。
+    private Integer summarySeq;
+
     private LocalDateTime createTime;
 
     private LocalDateTime updateTime;

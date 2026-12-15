@@ -47,6 +47,10 @@ public class AiProperties {
     @Min(1)
     private int maxHistoryMessages = 20;
 
+    // 岗位查询改写保留的历史消息条数，不包括当前问题。
+    @Min(0)
+    private int rewriteHistoryMessages = 6;
+
     /**
      * 系统提示词：默认空，由 FastAPI 按 scene 下发；
      * 仅在需要紧急覆盖时配置，非空时 FastAPI 会让位。

@@ -2,7 +2,12 @@ package com.aidata.insights.service.ai.impl;
 
 import com.aidata.insights.common.constant.RedisKeyConstant;
 import com.aidata.insights.common.redis.RedisService;
+import com.aidata.insights.config.properties.AiProperties;
 import com.aidata.insights.dto.ai.AiChatMessage;
+import com.aidata.insights.entity.AiConversation;
+import com.aidata.insights.entity.AiMessage;
+import com.aidata.insights.mapper.ai.AiMessageMapper;
+import com.aidata.insights.mapper.ai.AiConversationMapper;
 import com.aidata.insights.service.ai.AiStreamClient;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -10,7 +15,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
 
@@ -18,6 +25,39 @@ import java.util.regex.Pattern;
 @Service
 @RequiredArgsConstructor
 class AiJobSearchIntentService {
+
+    // 排除末尾的当前问题，从最近 N 条历史消息开始，按原顺序复制。
+    List<AiChatMessage> recentHistory(List<AiChatMessage> messages) {
+        int end = messages.size() - 1;
+        if (end <= 0) {
+            return List.of();
+        }
+        int start = Math.max(0, end - aiProperties.getRewriteHistoryMessages());
+        List<AiChatMessage> history = new ArrayList<>();
+        for (int i = start; i < end; i++) {
+            AiChatMessage message = messages.get(i);
+            String text = message.getContent();
+            if ("assistant".equals(message.getRole())) {
+                text = answerForRewrite(text);
+            }
+            if (!text.isBlank()) {
+                history.add(new AiChatMessage(message.getRole(), text));
+            }
+        }
+        return history;
+    }
+
+    // 只清理改写用的回答，去掉岗位清单，最多保留 300 个 Unicode 码点。
+    private String answerForRewrite(String text) {
+        int sources = text.indexOf("\n\n**检索到的岗位**");
+        if (sources >= 0) {
+            text = text.substring(0, sources).trim();
+        }
+        if (text.codePointCount(0, text.length()) > 300) {
+            return text.substring(0, text.offsetByCodePoints(0, 300));
+        }
+        return text;
+    }
 
     private static final Pattern SHORT_REPLY = Pattern.compile(
             "(?:(?:你|您|大家)?好(?:啊|呀|哇|哦)?|你好你好|早(?:上)?好|下午好|晚上好|谢谢(?:你|您)?|多谢|好的?|行|可以|"
@@ -47,9 +87,67 @@ class AiJobSearchIntentService {
     private final AiStreamClient aiStreamClient;
     private final AiMarketContextService marketContextService;
     private final RedisService redisService;
+    private final AiProperties aiProperties;
+    private final AiMessageMapper aiMessageMapper;
+    private final AiConversationMapper aiConversationMapper;
+
+    // 与 FastAPI 的 messages 数量上限保持一致。
+    private static final int SUMMARY_BATCH_SIZE = 10;
+
+    /** 回复结束后增量更新摘要。失败时保留已完成的批次，下轮再试。 */
+    void refreshSummary(AiConversation conversation, int currentSeq, String traceId) {
+        try {
+            List<AiMessage> pending = pendingSummaryMessages(conversation, currentSeq);
+            String summary = conversation.getSummary();
+            Integer lastSeq = conversation.getSummarySeq();
+            for (int start = 0; start < pending.size(); start += SUMMARY_BATCH_SIZE) {
+                int end = Math.min(start + SUMMARY_BATCH_SIZE, pending.size());
+                List<Map<String, String>> messages = new ArrayList<>();
+                // 只提交角色与正文，去掉历史回答中的岗位清单。
+                for (AiMessage message : pending.subList(start, end)) {
+                    String text = message.getContent();
+                    if ("assistant".equals(message.getRole())) {
+                        text = answerForRewrite(text);
+                    }
+                    if (!text.isBlank()) {
+                        messages.add(Map.of("role", message.getRole(), "content", text));
+                    }
+                }
+                if (!messages.isEmpty()) {
+                    summary = aiStreamClient.summarizeJobs(traceId, summary, messages);
+                }
+
+                // 有其他请求先推进了摘要时，放弃当前任务，避免覆盖新结果。
+                int nextSeq = pending.get(end - 1).getSeq();
+                if (aiConversationMapper.advanceSummary(conversation.getId(), lastSeq, nextSeq, summary) == 0) {
+                    return;
+                }
+                lastSeq = nextSeq;
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (Exception e) {
+            log.warn("更新岗位摘要失败，下轮重试: traceId={}, error={}", traceId, e.getClass().getSimpleName());
+        }
+    }
+
+    // 取出尚未总结且已移出滑动窗口的消息，保留 seq 供保存摘要时使用。
+    List<AiMessage> pendingSummaryMessages(AiConversation conversation, int currentSeq) {
+        // 首次生成摘要时，从第 0 条消息开始读取。
+        int lastSeq = conversation.getSummarySeq() == null ? -1 : conversation.getSummarySeq();
+        List<AiMessage> history = aiMessageMapper.findUnsummarized(conversation.getId(), lastSeq, currentSeq);
+
+        // 序号可能跳号，按实际条数留下窗口内的原文。
+        int count = history.size() - aiProperties.getRewriteHistoryMessages();
+        if (count <= 0) {
+            return List.of();
+        }
+        return List.copyOf(history.subList(0, count));
+    }
 
     /** 在 JD 查询之前判断意图，并在明确的城市追问中继承上一轮条件。 */
-    Decision decide(Long userId, Long conversationPk, String traceId, List<AiChatMessage> messages, String city) {
+    Decision decide(String summary, Long conversationPk, String traceId, List<AiChatMessage> messages, String city) {
+        // 当前问题单独保留，避免在历史中重复发送。
         String question = messages.get(messages.size() - 1).getContent().trim();
         if (SHORT_REPLY.matcher(question).matches()) {
             return new Decision(null, null, GUIDE);
@@ -59,7 +157,10 @@ class AiJobSearchIntentService {
         if (candidatePrefix.find()) {
             return refineCandidates(conversationPk, question.substring(candidatePrefix.end()));
         }
-        if (isSearchRequest(question)) {
+        var history = recentHistory(messages);
+        boolean hasContext = StringUtils.hasText(summary) || !history.isEmpty();
+        // 独立的技术名直接开启新检索，其他多轮问题交给模型判断是否承接。
+        if (SKILL_QUERY.matcher(question).matches() || (!hasContext && isSearchRequest(question))) {
             return new Decision(question, city, null);
         }
 
@@ -69,16 +170,25 @@ class AiJobSearchIntentService {
             String cityText = followUp.group(1).trim();
             String mentionedCity = marketContextService.extractCity(cityText);
             if (mentionedCity != null && (cityText.equals(mentionedCity) || cityText.equals(mentionedCity + "市"))) {
-                return changeCity(conversationPk, StringUtils.hasText(city) ? city.trim() : mentionedCity);
+                // 明确换城时优先使用本轮城市，历史不足时才依赖 Redis 中的上次检索。
+                if (!hasContext) {
+                    return changeCity(conversationPk, mentionedCity);
+                }
+                city = mentionedCity;
             }
         }
 
         // 只有模型明确判定需要补充条件时才追问，调用失败时提示用户重试。
         try {
-            // 一次调用获取意图和改写结果，保留用户原话供 SQL 优先检索。
-            var rewrite = aiStreamClient.rewriteJobQuery(traceId, question);
+            // 多轮改写用完整上下文区分缓存。
+            var rewrite = hasContext
+                    ? aiStreamClient.rewriteJobQuery(traceId, question, summary, history)
+                    : aiStreamClient.rewriteJobQuery(traceId, question);
+            // 追问先补全语义，避免只拿“网页的”这样的片段检索。
+            String query = hasContext && StringUtils.hasText(rewrite.rewrittenQuery())
+                    ? rewrite.rewrittenQuery() : question;
             return switch (rewrite.intent()) {
-                case "SEARCH" -> new Decision(question, city, null, null, null, rewrite);
+                case "SEARCH" -> new Decision(query, city, null, null, null, rewrite);
                 case "OUT_OF_SCOPE" -> new Decision(null, null, GUIDE);
                 case "CLARIFY" -> new Decision(null, null, CLARIFY);
                 default -> {
@@ -139,7 +249,7 @@ class AiJobSearchIntentService {
     }
 
     private boolean isSearchRequest(String question) {
-        if (SKILL_QUERY.matcher(question).matches() || SEARCH_REQUEST.matcher(question).matches()) {
+        if (SEARCH_REQUEST.matcher(question).matches()) {
             return true;
         }
         // 城市开头的问句先核对城市全名，避免将任意句子前缀当作地点。

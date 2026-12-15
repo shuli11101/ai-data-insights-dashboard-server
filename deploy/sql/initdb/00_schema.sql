@@ -21,6 +21,8 @@ CREATE TABLE `ai_conversation` (
   `client_ip` varchar(64) COLLATE utf8mb4_general_ci DEFAULT NULL,
   `create_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP,
   `update_time` datetime NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+  `summary` text DEFAULT NULL COMMENT '窗口外的历史对话摘要',
+  `summary_seq` int DEFAULT NULL COMMENT '已纳入摘要的最后一条消息序号（含）',
   PRIMARY KEY (`id`),
   UNIQUE KEY `uk_user_conversation` (`user_id`,`conversation_id`),
   KEY `idx_user_update` (`user_id`,`update_time`)

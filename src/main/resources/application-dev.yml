@@ -36,6 +36,11 @@ spring:
     livereload:
       enabled: false
 
+app:
+  ai:
+    # 开发环境默认启用 JD 向量兜底，仍可通过环境变量关闭。
+    vector-enabled: ${AI_VECTOR_ENABLED:true}
+
 mybatis-plus:
   configuration:
     # 开发环境打印 SQL，生产环境请关闭

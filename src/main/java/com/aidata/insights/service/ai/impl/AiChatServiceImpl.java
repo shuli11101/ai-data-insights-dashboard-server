@@ -255,7 +255,7 @@ public class AiChatServiceImpl implements IAiChatService {
                     };
                     if (jobSearch) {
                         // 问候、歧义和范围外问题直接回复，只有明确的岗位查询才读取 JD。
-                        var intent = aiJobSearchIntentService.decide(userId, conversation.getId(), traceId, messages,
+                        var intent = aiJobSearchIntentService.decide(conversation.getSummary(), conversation.getId(), traceId, messages,
                                 request.getCity());
                         if (intent.reply() != null) {
                             emitDelta.accept(intent.reply());
@@ -295,6 +295,10 @@ public class AiChatServiceImpl implements IAiChatService {
 
                     // 保存会话和消息
                     persistAnswer.run();
+                }
+                // 在异步线程中等 SSE 结束后再更新历史摘要，不延迟本轮回复。
+                if (jobSearch && finishedNormally.get()) {
+                    aiJobSearchIntentService.refreshSummary(conversation, searchSequence, traceId);
                 }
             });
         } catch (TaskRejectedException rejected) {

@@ -1,5 +1,7 @@
 package com.aidata.insights.service.ai;
 
+import com.aidata.insights.dto.ai.AiChatMessage;
+
 import com.aidata.insights.common.api.ResultCode;
 import com.aidata.insights.common.constant.RedisKeyConstant;
 import com.aidata.insights.common.redis.RedisService;
@@ -90,6 +92,20 @@ public class AiStreamClient {
                 .path("content").asText().trim();
     }
 
+    /** 发送旧摘要和一批历史消息，只接收有效的新摘要。 */
+    public String summarizeJobs(String traceId, String previous, List<Map<String, String>> messages)
+            throws Exception {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("previousSummary", previous);
+        payload.put("messages", messages);
+        JsonNode summary = postJson("/internal/jobs/summary", traceId, payload).path("summary");
+        if (!summary.isTextual() || summary.asText().isBlank()
+                || summary.asText().codePointCount(0, summary.asText().length()) > 500) {
+            throw new IllegalStateException("岗位摘要格式错误");
+        }
+        return summary.asText().trim();
+    }
+
     /** 字段名与 FastAPI 的 JobRewriteResult 一致，便于直接解析 JSON。 */
     public record JobRewriteResult(String intent, List<String> keywords, String rewrittenQuery,
                                    List<List<String>> keywordGroups) {
@@ -106,11 +122,24 @@ public class AiStreamClient {
         }
     }
 
+    /** 多轮请求将历史和摘要一起纳入缓存键。 */
+    public JobRewriteResult rewriteJobQuery(String traceId, String question, String summary,
+            List<AiChatMessage> history) throws Exception {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("query", question.trim());
+        payload.put("summary", summary);
+        payload.put("history", history);
+        return cachedRewrite(traceId, payload);
+    }
+
     /** 发送用户原话，获取检索意图、扩展关键词和改写后的问题。 */
     public JobRewriteResult rewriteJobQuery(String traceId, String question) throws Exception {
-        // 改写只依赖本轮问题。去掉首尾空格，用摘要避免把原话放进 Redis 键名。（生成缓存key）
-        String query = question.trim();
-        byte[] hash = MessageDigest.getInstance("SHA-256").digest(query.getBytes(StandardCharsets.UTF_8));
+        return cachedRewrite(traceId, Map.of("query", question.trim()));
+    }
+
+    /** 只用实际提交给模型的请求数据计算哈希，避免同一句追问跨话题命中。 */
+    private JobRewriteResult cachedRewrite(String traceId, Map<String, ?> payload) throws Exception {
+        byte[] hash = MessageDigest.getInstance("SHA-256").digest(objectMapper.writeValueAsBytes(payload));
         String key = RedisKeyConstant.aiJobRewrite(HexFormat.of().formatHex(hash));
         try {
             var cached = redisService.get(key, JobRewriteResult.class);
@@ -121,7 +150,7 @@ public class AiStreamClient {
             log.warn("读取岗位改写缓存失败，继续请求模型: traceId={}", traceId);
         }
 
-        JsonNode response = postJson("/internal/jobs/rewrite", traceId, Map.of("query", query));
+        JsonNode response = postJson("/internal/jobs/rewrite", traceId, payload);
         JobRewriteResult result = objectMapper.treeToValue(response, JobRewriteResult.class);
         // 只缓存检索条件，岗位仍按每次请求实时查询。
         if ("SEARCH".equals(result.intent())) {
@@ -159,6 +188,7 @@ public class AiStreamClient {
     public record VectorHit(long jobId, String excerpt, double similarity) {
     }
 
+    /** 发送 JSON 请求并返回响应体。 */
     private JsonNode postJson(String path, String traceId, Map<String, ?> payload) throws Exception {
         String body = objectMapper.writeValueAsString(payload);
         HttpRequest request = HttpRequest.newBuilder(URI.create(aiProperties.getBaseUrl() + path))

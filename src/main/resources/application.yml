@@ -158,6 +158,8 @@ app:
     vector-enabled: ${AI_VECTOR_ENABLED:false}
     # 每次带入模型的历史消息条数
     max-history-messages: 20
+    # 改写窗口按消息条数计算，设为 0 时不带历史。
+    rewrite-history-messages: ${AI_REWRITE_HISTORY_MESSAGES:6}
     # 系统提示词默认由 FastAPI 按 scene 下发（app/prompts.py）；仅在需要紧急覆盖时取消注释
     # system-prompt: 你是招聘数据分析助手，回答要简洁、准确，必要时用 Markdown 输出
     
