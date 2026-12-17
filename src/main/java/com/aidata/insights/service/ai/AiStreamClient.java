@@ -88,7 +88,8 @@ public class AiStreamClient {
     /** 复用内部同步接口判断检索意图，调用方负责处理超时和无效分类。 */
     public String classifyJobSearch(Long userId, String traceId, String question) throws Exception {
         return postJson("/internal/report", traceId, Map.of(
-                "userId", userId, "scene", "jobSearchIntent", "payload", Map.of("question", question)))
+                "userId", userId, "scene", "jobSearchIntent", "payload", Map.of("question", question)),
+                aiProperties.getIntentTimeout())
                 .path("content").asText().trim();
     }
 
@@ -98,7 +99,8 @@ public class AiStreamClient {
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("previousSummary", previous);
         payload.put("messages", messages);
-        JsonNode summary = postJson("/internal/jobs/summary", traceId, payload).path("summary");
+        JsonNode summary = postJson("/internal/jobs/summary", traceId, payload,
+                aiProperties.getSummaryTimeout()).path("summary");
         if (!summary.isTextual() || summary.asText().isBlank()
                 || summary.asText().codePointCount(0, summary.asText().length()) > 500) {
             throw new IllegalStateException("岗位摘要格式错误");
@@ -106,14 +108,37 @@ public class AiStreamClient {
         return summary.asText().trim();
     }
 
-    /** 字段名与 FastAPI 的 JobRewriteResult 一致，便于直接解析 JSON。 */
+    // 统一表示两种岗位检索的硬条件、偏好和排除项。
+    public record JobFilters(List<String> requirements, List<String> preferences, List<String> exclusions) {
+    }
+
+    // 与 FastAPI 的回顾字段对应，保留不同类型的求职条件和本轮推荐意愿。
+    public record JobReview(List<String> directions, List<String> cities, List<String> requirements,
+                            List<String> preferences, List<String> exclusions, boolean recommend) {
+    }
+
+    // 非回顾请求及旧版缓存允许没有 review。
     public record JobRewriteResult(String intent, List<String> keywords, String rewrittenQuery,
-                                   List<List<String>> keywordGroups) {
+                                   List<List<String>> keywordGroups, JobReview review, JobFilters filters) {
+        // 兼容未指定普通搜索条件的回顾请求。
+        public JobRewriteResult(String intent, List<String> keywords, String rewrittenQuery,
+                                List<List<String>> keywordGroups, JobReview review) {
+            // 回顾条件来自画像，普通搜索字段留空。
+            this(intent, keywords, rewrittenQuery, keywordGroups, review, null);
+        }
+
         // 旧版接口没有分组字段，统一转为空列表，方便后续直接判断 isEmpty()。
         public JobRewriteResult {
             if (keywordGroups == null) {
                 keywordGroups = List.of();
             }
+        }
+
+        // 兼容只提供必选分组的检索调用。
+        public JobRewriteResult(String intent, List<String> keywords, String rewrittenQuery,
+                                List<List<String>> keywordGroups) {
+            // 普通检索无需回顾信息。
+            this(intent, keywords, rewrittenQuery, keywordGroups, null);
         }
 
         // 保留普通查询原来的三参数写法。
@@ -140,7 +165,8 @@ public class AiStreamClient {
     /** 只用实际提交给模型的请求数据计算哈希，避免同一句追问跨话题命中。 */
     private JobRewriteResult cachedRewrite(String traceId, Map<String, ?> payload) throws Exception {
         byte[] hash = MessageDigest.getInstance("SHA-256").digest(objectMapper.writeValueAsBytes(payload));
-        String key = RedisKeyConstant.aiJobRewrite(HexFormat.of().formatHex(hash));
+        // 隔离不含筛选条件的旧改写结果，让旧键自然过期。
+        String key = RedisKeyConstant.aiJobRewrite("v2:" + HexFormat.of().formatHex(hash));
         try {
             var cached = redisService.get(key, JobRewriteResult.class);
             if (cached.isPresent()) {
@@ -150,7 +176,7 @@ public class AiStreamClient {
             log.warn("读取岗位改写缓存失败，继续请求模型: traceId={}", traceId);
         }
 
-        JsonNode response = postJson("/internal/jobs/rewrite", traceId, payload);
+        JsonNode response = postJson("/internal/jobs/rewrite", traceId, payload, aiProperties.getRewriteTimeout());
         JobRewriteResult result = objectMapper.treeToValue(response, JobRewriteResult.class);
         // 只缓存检索条件，岗位仍按每次请求实时查询。
         if ("SEARCH".equals(result.intent())) {
@@ -174,8 +200,10 @@ public class AiStreamClient {
             if (city != null) {
                 payload.put("city", city);
             }
-            return objectMapper.readerForListOf(VectorHit.class)
-                    .readValue(postJson("/internal/jobs/vector-search", TraceContext.currentOrNew(), payload).path("hits"));
+            // 向量检索只使用本地检索的等待时限。
+            JsonNode response = postJson("/internal/jobs/vector-search", TraceContext.currentOrNew(), payload,
+                    aiProperties.getVectorTimeout());
+            return objectMapper.readerForListOf(VectorHit.class).readValue(response.path("hits"));
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             return List.of();
@@ -188,16 +216,18 @@ public class AiStreamClient {
     public record VectorHit(long jobId, String excerpt, double similarity) {
     }
 
-    /** 发送 JSON 请求并返回响应体。 */
-    private JsonNode postJson(String path, String traceId, Map<String, ?> payload) throws Exception {
+    /** 按调用方指定的超时时间发送 JSON 请求并返回响应体。 */
+    private JsonNode postJson(String path, String traceId, Map<String, ?> payload, Duration timeout) throws Exception {
+        // 只为当前请求设置时限，不改变共享客户端的连接超时。
         String body = objectMapper.writeValueAsString(payload);
         HttpRequest request = HttpRequest.newBuilder(URI.create(aiProperties.getBaseUrl() + path))
-                .timeout(Duration.ofSeconds(8))
+                .timeout(timeout)
                 .header("Content-Type", "application/json")
                 .header("X-Internal-Token", aiProperties.getInternalToken())
                 .header(TraceContext.HEADER, traceId)
                 .POST(HttpRequest.BodyPublishers.ofString(body, StandardCharsets.UTF_8))
                 .build();
+        // 非成功响应交给各业务调用方处理。
         HttpResponse<String> response = httpClient.send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) {
             throw new IllegalStateException("AI 同步接口返回 HTTP " + response.statusCode());
@@ -277,6 +307,9 @@ public class AiStreamClient {
          */
         try (BufferedReader reader = new BufferedReader(
                 new InputStreamReader(response.body(), StandardCharsets.UTF_8))) {
+            // 仅过滤岗位场景的模型输出，系统追加的真实岗位清单不经过此处。
+            boolean jobScene = "jobSearch".equals(scene) || "jobReview".equals(scene);
+            JobSourceFilter filter = jobScene ? new JobSourceFilter() : null;
             String line;
             // 逐行读取
             while ((line = reader.readLine()) != null) {
@@ -295,8 +328,12 @@ public class AiStreamClient {
 
                 // 增量正文：正常情况，回调给业务侧后继续读下一行
                 if (node.hasNonNull("text")) {
-                    // 调用 onDelta 回调，将 text 字段的值传给业务侧
-                    onDelta.accept(node.get("text").asText());
+                    // 过滤后再交给业务层，保证前端和数据库收到相同的正文。
+                    String text = node.get("text").asText();
+                    String delta = filter == null ? text : filter.accept(text);
+                    if (!delta.isEmpty()) {
+                        onDelta.accept(delta);
+                    }
                     continue;
                 }
 
@@ -308,6 +345,13 @@ public class AiStreamClient {
                     log.error("AI 上游返回 error 帧: trace={}, upstreamTrace={}, error={}",
                             traceId, upstreamTraceId, error);
                     throw new AiStreamException(error, upstreamTraceId);
+                }
+            }
+            // 补发末尾仍在等待判断的短句。
+            if (filter != null) {
+                String tail = filter.finish();
+                if (!tail.isEmpty()) {
+                    onDelta.accept(tail);
                 }
             }
         }

@@ -123,6 +123,7 @@ public class AiChatServiceImpl implements IAiChatService {
     private final AiMarketContextService aiMarketContextService;
     private final AiJobSearchService aiJobSearchService;
     private final AiJobSearchIntentService aiJobSearchIntentService;
+    private final AiJobReviewService aiJobReviewService;
 
     /**
      * 流式对话入口
@@ -255,9 +256,12 @@ public class AiChatServiceImpl implements IAiChatService {
                     };
                     if (jobSearch) {
                         // 问候、歧义和范围外问题直接回复，只有明确的岗位查询才读取 JD。
-                        var intent = aiJobSearchIntentService.decide(conversation.getSummary(), conversation.getId(), traceId, messages,
-                                request.getCity());
-                        if (intent.reply() != null) {
+                        var intent = aiJobSearchIntentService.decideForConversation(
+                                conversation, searchSequence, traceId, messages, request.getCity());
+                        // 回顾单独生成总结，仍使用同一个输出回调保存完整回答。
+                        if (intent.isReview()) {
+                            aiJobReviewService.stream(userId, conversation.getConversationId(), traceId, intent, emitDelta);
+                        } else if (intent.reply() != null) {
                             emitDelta.accept(intent.reply());
                         } else {
                             var result = intent.criteria() == null
@@ -269,7 +273,8 @@ public class AiChatServiceImpl implements IAiChatService {
                                 emitDelta.accept(result.emptyResponse());
                             } else {
                                 aiStreamClient.stream(userId, conversation.getConversationId(), traceId, scene,
-                                        buildPayload(messages, result.context(), false), emitDelta);
+                                        buildPayload(aiJobSearchIntentService.currentTopic(messages),
+                                                result.context(), false), emitDelta);
                                 emitDelta.accept(result.sources());
                             }
                         }
@@ -449,6 +454,14 @@ public class AiChatServiceImpl implements IAiChatService {
         for (int i = 0; i < messages.size(); i++) {
             AiChatMessage message = messages.get(i);
             String content = message.getContent();
+
+            // 岗位问答只传历史正文，避免模型模仿上一轮系统追加的来源清单。
+            if (!useSystemPromptOverride && ROLE_ASSISTANT.equals(message.getRole())) {
+                content = AiJobSearchIntentService.withoutSources(content);
+                if (content.isBlank()) {
+                    continue;
+                }
+            }
 
             // 如果是最后一条消息，将补充消息放进内容末尾
             boolean isLast = i == messages.size() - 1;

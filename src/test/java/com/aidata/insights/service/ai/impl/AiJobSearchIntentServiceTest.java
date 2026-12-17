@@ -26,6 +26,154 @@ import static org.mockito.Mockito.when;
 
 class AiJobSearchIntentServiceTest {
 
+    // 复现先给城市、再补技能、最后换城市的连续三轮对话。
+    @Test
+    void keepsCityWhenUserAddsSkillAfterClarification() throws Exception {
+        // 即便助手举例提到深圳、模型仅返回技能，也必须保留用户明确指定的北京。
+        var city = new AiChatMessage("user", "我想看北京的");
+        var hint = new AiChatMessage("assistant", "例如深圳有哪些 Java 岗位");
+        var skill = new AiChatMessage("user", "java");
+        when(market.extractCity("北京")).thenReturn("北京");
+        when(client.rewriteJobQuery("t", "java", null, List.of(city, hint))).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("Java"), "Java岗位"));
+        var first = service.decide(null, 7L, "t", List.of(city, hint, skill), null);
+        assertThat(first.city()).isEqualTo("北京");
+        assertThat(first.rewrite().keywords()).containsExactly("Java");
+
+        // 换城市时上海优先于旧城市，保留模型从上文识别的技能。
+        var answer = new AiChatMessage("assistant", "北京的 Java 岗位");
+        var next = new AiChatMessage("user", "那上海呢");
+        when(market.extractCity("上海")).thenReturn("上海");
+        when(client.rewriteJobQuery("t", "那上海呢", null, List.of(city, hint, skill, answer))).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("Java"), "上海 Java岗位"));
+        var second = service.decide(null, 7L, "t", List.of(city, hint, skill, answer, next), first.city());
+        assertThat(second.city()).isEqualTo("上海");
+        assertThat(second.rewrite().keywords()).containsExactly("Java");
+    }
+
+    // 含有城市名的否定条件不能成为强制城市筛选。
+    @Test
+    void ignoresExcludedCityWhenAddingSkill() throws Exception {
+        // 城市词典能找到北京，但用户明确排除北京。
+        var old = new AiChatMessage("user", "不考虑北京");
+        when(market.extractCity("不考虑北京")).thenReturn("北京");
+        when(client.rewriteJobQuery("t", "Java", null, List.of(old))).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("Java"), "Java岗位"));
+        var decision = service.decide(null, 7L, "t", List.of(old, new AiChatMessage("user", "Java")), null);
+        assertThat(decision.city()).isNull();
+        assertThat(decision.rewrite()).isNotNull();
+    }
+
+    // 默认六条窗口外消息才触发一次摘要。
+    @Test
+    void waitsUntilSixMessagesLeaveWindow() throws Exception {
+        // 共十一条历史，减去最近六条，只有五条待摘要。
+        var conversation = new AiConversation();
+        conversation.setId(7L);
+        var rows = java.util.stream.IntStream.range(0, 12).mapToObj(this::message).toList();
+        when(mapper.findUnsummarized(7L, -1, 11)).thenReturn(rows.subList(0, 11));
+        service.refreshSummary(conversation, 11, "t");
+        verifyNoInteractions(client, conversations);
+
+        // 达到门槛后只提交前六条，最后一条序号为 5。
+        when(mapper.findUnsummarized(7L, -1, 12)).thenReturn(rows);
+        when(client.summarizeJobs(eq("t"), eq(null), anyList())).thenReturn("新摘要");
+        service.refreshSummary(conversation, 12, "t");
+        verify(conversations).advanceSummary(7L, null, 5, "新摘要");
+    }
+
+    // 前端只发当前问题时，补齐摘要与窗口之间尚未处理的消息。
+    @Test
+    void restoresPendingMessagesForRewrite() throws Exception {
+        // 模拟窗口两条，另有一条尚未摘要，序号存在跳号。
+        properties.setRewriteHistoryMessages(2);
+        var conversation = new AiConversation();
+        conversation.setId(7L);
+        conversation.setSummary("杭州 Java");
+        conversation.setSummarySeq(3);
+        when(mapper.findRewriteHistory(7L, 3, 10)).thenReturn(List.of(message(4), message(7), message(9)));
+        var history = List.of(new AiChatMessage("user", "消息4"), new AiChatMessage("user", "消息7"),
+                new AiChatMessage("user", "消息9"));
+        var current = new AiChatMessage("user", "最好有 Redis");
+        when(client.rewriteJobQuery("t", current.getContent(), "杭州 Java", history)).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("Java"), "杭州 Java Redis"));
+
+        // 旧摘要保留，三条历史均参与改写，当前问题只出现一次。
+        var decision = service.decideForConversation(conversation, 10, "t", List.of(current), null);
+        assertThat(decision.query()).isEqualTo("杭州 Java Redis");
+    }
+
+    // 补查失败时保留客户端窗口，避免影响正常回答。
+    @Test
+    void fallsBackToClientHistoryOnReadFailure() throws Exception {
+        // 模拟数据库读取异常。
+        var conversation = new AiConversation();
+        conversation.setId(7L);
+        when(mapper.findRewriteHistory(7L, -1, 2)).thenThrow(new IllegalStateException());
+        var first = new AiChatMessage("user", "杭州 Java");
+        var current = new AiChatMessage("user", "最好双休");
+        when(client.rewriteJobQuery("t", current.getContent(), null, List.of(first))).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("Java"), "杭州 Java 双休"));
+
+        // 使用历史原文补全用户追问。
+        var decision = service.decideForConversation(conversation, 2, "t", List.of(first, current), null);
+        assertThat(decision.query()).isEqualTo("杭州 Java 双休");
+    }
+
+    // 换方向时不用旧摘要，下一轮也不从助手的候选岗位继承城市。
+    @Test
+    void isolatesTopicAndFollowUp() throws Exception {
+        // 原需求来自上海，切换后用户只表达了设计方向。
+        var old = new AiChatMessage("user", "上海 Java");
+        var change = new AiChatMessage("user", "换个方向，我想做UI设计");
+        var answer = new AiChatMessage("assistant", "找到了上海的 UI 岗位");
+        var follow = new AiChatMessage("user", "网页的");
+        when(client.rewriteJobQuery("t", change.getContent())).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("UI"), "UI设计"));
+        var first = service.decide("上海 Java", 7L, "t", List.of(old, change), null);
+        assertThat(first.query()).isEqualTo(change.getContent());
+
+        // 短追问只发送新方向，最终回答保留本话题对话，原始消息不变。
+        var messages = List.of(old, change, answer, follow);
+        when(client.rewriteJobQuery("t", "网页的", null, List.of(change))).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("网页设计"), "网页UI设计"));
+        assertThat(service.decide("上海 Java", 7L, "t", messages, null).query()).isEqualTo("网页UI设计");
+        assertThat(service.currentTopic(messages)).containsExactly(change, answer, follow);
+        assertThat(messages).hasSize(4);
+    }
+
+    // 明确要求条件不变、换城市和助手提议换方向时均保留历史。
+    @Test
+    void preservesExplicitCarryOverAndCityChanges() {
+        // 不将助手的建议视为话题切换。
+        var messages = List.of(new AiChatMessage("user", "杭州 Java"),
+                new AiChatMessage("assistant", "换个方向试试？"),
+                new AiChatMessage("user", "换个方向，城市不变，找设计"),
+                new AiChatMessage("user", "那上海呢？"));
+        assertThat(service.currentTopic(messages)).isEqualTo(messages);
+    }
+
+    // 换方向的消息进入摘要时，旧摘要和同批旧条件均不能留下。
+    @Test
+    void resetsSummaryAtTopicBoundary() throws Exception {
+        // 设置零窗口，使这两条消息同时进入摘要。
+        properties.setRewriteHistoryMessages(0);
+        var conversation = new AiConversation();
+        conversation.setId(7L);
+        conversation.setSummary("上海 Java");
+        conversation.setSummarySeq(1);
+        var change = message(3);
+        change.setRole("user");
+        change.setContent("换个方向，找设计");
+        when(mapper.findUnsummarized(7L, 1, 4)).thenReturn(List.of(message(2), change));
+
+        // 保留原摘要版本号做并发检查，仅重置模型读取的摘要内容。
+        var batch = List.of(java.util.Map.of("role", "user", "content", change.getContent()));
+        when(client.summarizeJobs("t", null, batch)).thenReturn("设计");
+        service.refreshSummary(conversation, 4, "t");
+        verify(conversations).advanceSummary(7L, 1, 3, "设计");
+    }
+
     // 不依赖上次搜索缓存也能换城，当前指定的上海优先于旧筛选杭州。
     @Test
     void changesCityFromSummaryWithoutCachedCriteria() throws Exception {
@@ -195,10 +343,43 @@ class AiJobSearchIntentServiceTest {
             assertThat(decision.reply()).contains("岗位");
         }
         assertThat(decide("Go").query()).isEqualTo("Go");
-        assertThat(decide("你好，帮我找深圳的 Java 岗位").query()).isEqualTo("帮我找深圳的 Java 岗位");
+        assertThat(decide("Java").query()).isEqualTo("Java");
         verifyNoInteractions(client, market);
     }
 
+    // 有历史时用本轮明确提到的城市覆盖旧城市，方向由改写结果保留。
+    @Test
+    void overridesShanghaiWithBeijingForUiFollowUp() throws Exception {
+        // 模拟用户从上海 UI 设计追问北京。
+        String question = "那北京的呢";
+        var first = new AiChatMessage("user", "我想看上海的UI设计。");
+        when(market.extractCity("北京")).thenReturn("北京");
+        when(client.rewriteJobQuery("t", question, null, List.of(first))).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("UI设计"), "北京 UI设计"));
+
+        // 即使请求仍带上海，本轮检索也必须指定北京。
+        var decision = service.decide(null, 7L, "t", List.of(first, new AiChatMessage("user", question)), "上海");
+        assertThat(decision.city()).isEqualTo("北京");
+        assertThat(decision.rewrite().keywords()).containsExactly("UI设计");
+    }
+
+    // 没有历史窗口时，常见换城说法都应复用同一组缓存条件。
+    @Test
+    void reusesUiCriteriaWithOptionalCityParticle() {
+        // 模拟已保存的上海 UI 设计查询。
+        var prior = new AiJobSearchService.SearchCriteria("上海", List.of("ui设计"), false, true);
+        when(market.extractCity("北京")).thenReturn("北京");
+        when(redis.get(RedisKeyConstant.aiJobSearchCriteria(7L), AiJobSearchIntentService.PreviousSearch.class))
+                .thenReturn(Optional.of(new AiJobSearchIntentService.PreviousSearch(3, prior, List.of())));
+
+        // 有无“的”均只替换城市，不调用模型。
+        for (String question : List.of("那北京的呢", "那北京呢？", "那么北京的怎么样", "北京 的 呢？")) {
+            assertThat(decide(question).criteria()).isEqualTo(prior.inCity("北京"));
+        }
+        verifyNoInteractions(client);
+    }
+
+    // 换城时保留多个必选关键词的匹配方式。
     @Test
     void inheritsKeywordsForAnExplicitCityFollowUp() {
         when(market.extractCity("杭州")).thenReturn("杭州");
@@ -243,6 +424,64 @@ class AiJobSearchIntentServiceTest {
         verifyNoInteractions(client);
     }
 
+    // 验证摘要和窗口一起提交，回顾条件能够从 FastAPI 响应传递到决策对象。
+    @Test
+    void keepsReviewFromSummaryAndRecentMessages() throws Exception {
+        // 按实际响应格式反序列化，模拟最近消息纠正旧城市。
+        var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+        var result = mapper.readValue("""
+                {"intent":"REVIEW","keywords":[],"rewrittenQuery":"","review":{
+                "directions":["Java"],"cities":["上海"],"requirements":[],"preferences":["Redis"],
+                "exclusions":["外包"],"recommend":true}}
+                """, AiStreamClient.JobRewriteResult.class);
+        String summary = "杭州 Java，最好用 Redis";
+        String query = "总结并推荐岗位";
+        var correction = new AiChatMessage("user", "改成上海，不考虑外包");
+        when(client.rewriteJobQuery("t", query, summary, List.of(correction))).thenReturn(result);
+
+        // 当前问题不重复放入历史，回顾数据随原改写结果保留。
+        var decision = service.decide(summary, 7L, "t",
+                List.of(correction, new AiChatMessage("user", query)), null);
+        assertThat(decision.isReview()).isTrue();
+        var review = decision.rewrite().review();
+        assertThat(review.cities()).containsExactly("上海");
+        assertThat(review.preferences()).containsExactly("Redis");
+        assertThat(review.exclusions()).containsExactly("外包");
+        assertThat(review.recommend()).isTrue();
+
+        // 旧缓存缺少 review 字段时仍可读取。
+        var cached = mapper.readValue("{\"intent\":\"SEARCH\",\"keywords\":[]}", AiStreamClient.JobRewriteResult.class);
+        assertThat(cached.review()).isNull();
+    }
+
+    // 验证回顾请求保留原问题并交给回顾服务。
+    @Test
+    void recognizesReviewAndKeepsQuestion() throws Exception {
+        // 模拟 FastAPI 返回没有检索条件的回顾意图。
+        String question = "总结一下我刚才问过的岗位";
+        when(client.rewriteJobQuery("test", question)).thenReturn(
+                new AiStreamClient.JobRewriteResult("REVIEW", List.of(), ""));
+
+        // 回顾服务负责生成回答，意图判断不再提供临时回复。
+        var review = decide(question);
+        assertThat(review.isReview()).isTrue();
+        assertThat(review.query()).isEqualTo(question);
+        assertThat(review.reply()).isNull();
+    }
+
+    // 验证快速查询和普通搜索均不会被误判为历史回顾。
+    @Test
+    void excludesDirectAndRewrittenSearchFromReview() throws Exception {
+        // 独立技能词跳过改写，判断时要兼容空值。
+        assertThat(decide("Java").isReview()).isFalse();
+
+        // 即使存在改写结果，SEARCH 仍然走普通检索。
+        when(client.rewriteJobQuery("test", "嵌入式")).thenReturn(
+                new AiStreamClient.JobRewriteResult("SEARCH", List.of("嵌入式开发"), "嵌入式开发岗位"));
+        assertThat(decide("嵌入式").isReview()).isFalse();
+    }
+
+    // 验证分类结果与对应的检索或回复行为一致。
     @Test
     void onlySearchesWhenTheClassifierReturnsTheExpectedLabel() throws Exception {
         when(client.rewriteJobQuery("test", "嵌入式")).thenReturn(
@@ -288,12 +527,14 @@ class AiJobSearchIntentServiceTest {
     }
 
     @Test
-    void acceptsDirectQuestionsThatStartWithAKnownCity() {
-        when(market.extractCity("深圳")).thenReturn("深圳");
+    void rewritesNaturalLanguageEvenOnFirstTurn() throws Exception {
+        // 完整问句先改写，问候前缀不参与模型分类。
         String question = "深圳有哪些岗位要求 Java？";
-
-        assertThat(decide(question).query()).isEqualTo(question);
-        verifyNoInteractions(client);
+        var rewrite = new AiStreamClient.JobRewriteResult("SEARCH", List.of("Java"), "深圳 Java");
+        when(client.rewriteJobQuery("test", question)).thenReturn(rewrite);
+        var decision = decide("你好，" + question);
+        assertThat(decision.query()).isEqualTo(question);
+        assertThat(decision.rewrite()).isEqualTo(rewrite);
     }
 
     private AiJobSearchIntentService.Decision decide(String question) {

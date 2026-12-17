@@ -26,13 +26,52 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 class AiJobSearchIntentService {
 
+    // 只识别明确重开话题的表达，换城市、修改偏好等普通追问不触发重置。
+    private static final Pattern NEW_TOPIC = Pattern.compile(
+            "^(?:请|我想|我们|那|现在|帮我|[，,\\s])*(?:换(?:一?个)?(?:求职|岗位|职业)?(?:方向|话题)|重新开始|忘掉之前的条件|不找[^，,。]{1,24}了[，,\\s]*(?:改|换|想找))");
+    private static final Pattern KEEP_CONDITIONS = Pattern.compile("(?<!不)沿用|(?<!不)保留|不变|照旧|还是在|和之前一样|跟之前一样");
+    private static final Pattern REFERS_TO_ANSWER = Pattern.compile("刚才|上面|前面|推荐的|第[一二三四五1-5]|这些|那个|这个");
+
+    // 明确要求保留原条件时，交由模型按用户指示继续修改。
+    private static boolean startsNewTopic(String text) {
+        // 仅从用户句首识别切换，避免把回答中的建议当成用户指令。
+        return NEW_TOPIC.matcher(text.strip()).find() && !KEEP_CONDITIONS.matcher(text).find();
+    }
+
+    // 返回最近一次明确切换的位置，未找到时返回 -1。
+    private int topicStart(List<AiChatMessage> messages) {
+        // 倒序扫描，连续换方向时只保留最后一次。
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            AiChatMessage message = messages.get(i);
+            if ("user".equals(message.getRole()) && startsNewTopic(message.getContent())) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    // 生成最终回答时也隔离旧话题，不修改原会话记录。
+    List<AiChatMessage> currentTopic(List<AiChatMessage> messages) {
+        // 仅裁剪本次发送给模型的视图。
+        int start = topicStart(messages);
+        return start < 0 ? messages : messages.subList(start, messages.size());
+    }
+
     // 排除末尾的当前问题，从最近 N 条历史消息开始，按原顺序复制。
     List<AiChatMessage> recentHistory(List<AiChatMessage> messages) {
+        // 普通输入按配置的窗口裁剪。
+        return recentHistory(messages, aiProperties.getRewriteHistoryMessages());
+    }
+
+    // 数据库已按摘要进度裁剪时，允许保留窗口外尚未生成摘要的原文。
+    private List<AiChatMessage> recentHistory(List<AiChatMessage> messages, int limit) {
+        // 最后一条是本轮问题，不重复放入历史。
         int end = messages.size() - 1;
         if (end <= 0) {
             return List.of();
         }
-        int start = Math.max(0, end - aiProperties.getRewriteHistoryMessages());
+        // 只向改写接口发送清理后的历史副本。
+        int start = Math.max(0, end - limit);
         List<AiChatMessage> history = new ArrayList<>();
         for (int i = start; i < end; i++) {
             AiChatMessage message = messages.get(i);
@@ -47,12 +86,17 @@ class AiJobSearchIntentService {
         return history;
     }
 
-    // 只清理改写用的回答，去掉岗位清单，最多保留 300 个 Unicode 码点。
-    private String answerForRewrite(String text) {
+    // 只清理发给模型的历史副本，保留数据库和页面上的真实岗位链接。
+    static String withoutSources(String text) {
+        // 从第一次出现系统清单的位置截断，兼容历史重复清单。
         int sources = text.indexOf("\n\n**检索到的岗位**");
-        if (sources >= 0) {
-            text = text.substring(0, sources).trim();
-        }
+        return sources < 0 ? text : text.substring(0, sources).trim();
+    }
+
+    // 改写和摘要只保留前 300 个 Unicode 码点。
+    private String answerForRewrite(String text) {
+        // 先去掉来源，再按码点截断正文。
+        text = withoutSources(text);
         if (text.codePointCount(0, text.length()) > 300) {
             return text.substring(0, text.offsetByCodePoints(0, 300));
         }
@@ -65,17 +109,12 @@ class AiJobSearchIntentService {
                     + "[\\s\\p{P}\\p{S}]*", Pattern.CASE_INSENSITIVE);
     private static final Pattern GREETING_PREFIX = Pattern.compile(
             "^(?:你好|您好|早上好|下午好|晚上好|hi|hey|hello)[\\s\\p{P}]+", Pattern.CASE_INSENSITIVE);
-    // 仅放行完整的直接查询。引号、冒号或分句内的岗位提法交给意图分类。
-    private static final String QUERY_TEXT = "[^\\r\\n“”\"‘’'「」『』《》,，:：;；。！？!?]";
-    private static final Pattern SEARCH_REQUEST = Pattern.compile(
-            "(?:(?:请|帮我|我想|想)\\s*)*(?:查找|查一下|查询|搜索|找|查|搜|推荐|有哪些|有没有|有无|哪些|什么|哪个)"
-                    + QUERY_TEXT + "{0,60}(?:岗位|职位|招聘|在招|JD)(?:(?:要求|提到|包含|需要|职责)"
-                    + QUERY_TEXT + "{0,28})?[\\s。！？!?]*", Pattern.CASE_INSENSITIVE);
-    private static final Pattern CITY_PREFIX = Pattern.compile("^([\\p{IsHan}]{2,8}?)\\s*(?:的\\s*)?(?=有哪些|有没有|有无|哪些|什么|哪个)");
     private static final Pattern SKILL_QUERY = Pattern.compile(
             "^(?:java|go|golang|python|javascript|typescript|c\\+\\+|c#|sql|mysql|redis|linux|docker|vue|react|spring(?: boot)?|django|"
                     + "数据分析|数据看板|前端开发|后端开发)[\\s\\p{P}]*$", Pattern.CASE_INSENSITIVE);
-    private static final Pattern CITY_FOLLOW_UP = Pattern.compile("^(?:那么|那)?\\s*(.{1,12}?)(?:呢|怎么样)[？?。！!]*$");
+    // 将“北京呢”和“北京的呢”中的语气部分留在捕获组外，城市仍需通过词典校验。
+    private static final Pattern CITY_FOLLOW_UP = Pattern.compile(
+            "^(?:那么|那)?\\s*(.{1,12}?)\\s*的?\\s*(?:呢|怎么样)[？?。！!]*$");
     private static final Pattern CANDIDATE_PREFIX = Pattern.compile(
             "^(?:其中|这些岗位|上述岗位|刚才(?:的)?这些岗位)[\\s，,]*");
     private static final Pattern CANDIDATE_QUESTION = Pattern.compile(
@@ -98,6 +137,12 @@ class AiJobSearchIntentService {
     void refreshSummary(AiConversation conversation, int currentSeq, String traceId) {
         try {
             List<AiMessage> pending = pendingSummaryMessages(conversation, currentSeq);
+            // 关闭原文窗口时每轮更新，否则为下一轮的问答预留两条位置。
+            int window = aiProperties.getRewriteHistoryMessages();
+            int threshold = window == 0 ? 1 : Math.min(aiProperties.getSummaryMinMessages(), 29 - window);
+            if (pending.size() < Math.max(1, threshold)) {
+                return;
+            }
             String summary = conversation.getSummary();
             Integer lastSeq = conversation.getSummarySeq();
             for (int start = 0; start < pending.size(); start += SUMMARY_BATCH_SIZE) {
@@ -106,6 +151,11 @@ class AiJobSearchIntentService {
                 // 只提交角色与正文，去掉历史回答中的岗位清单。
                 for (AiMessage message : pending.subList(start, end)) {
                     String text = message.getContent();
+                    // 切换语句移出窗口后，丢弃旧摘要及本批中切换前的消息。
+                    if ("user".equals(message.getRole()) && startsNewTopic(text)) {
+                        summary = null;
+                        messages.clear();
+                    }
                     if ("assistant".equals(message.getRole())) {
                         text = answerForRewrite(text);
                     }
@@ -145,8 +195,45 @@ class AiJobSearchIntentService {
         return List.copyOf(history.subList(0, count));
     }
 
-    /** 在 JD 查询之前判断意图，并在明确的城市追问中继承上一轮条件。 */
+    // 意图识别和检索补查使用同一个快速通道判断。
+    static boolean isSkillQuery(String question) {
+        return SKILL_QUERY.matcher(question).matches();
+    }
+
+    // 从已验证归属的会话中补齐窗口外待摘要消息，避免延迟更新造成上下文缺口。
+    Decision decideForConversation(AiConversation conversation, int currentSeq, String traceId,
+                                   List<AiChatMessage> messages, String city) {
+        // 窗口为零时尊重关闭历史的配置。
+        if (aiProperties.getRewriteHistoryMessages() == 0) {
+            return decide(conversation.getSummary(), conversation.getId(), traceId, messages, city);
+        }
+        // 数据库使用实际序号划分范围，不假设序号一定连续。
+        int lastSeq = conversation.getSummarySeq() == null ? -1 : conversation.getSummarySeq();
+        List<AiChatMessage> input = new ArrayList<>();
+        try {
+            for (AiMessage row : aiMessageMapper.findRewriteHistory(conversation.getId(), lastSeq, currentSeq)) {
+                input.add(new AiChatMessage(row.getRole(), row.getContent()));
+            }
+        } catch (RuntimeException e) {
+            // 查询失败时仍使用客户端最近窗口，避免整轮问答失败。
+            log.warn("读取待摘要历史失败，使用最近窗口: traceId={}, error={}", traceId, e.getClass().getSimpleName());
+            return decide(conversation.getSummary(), conversation.getId(), traceId, messages, city);
+        }
+        // 数据库查询排除了当前问题，末尾只追加一次。
+        int limit = input.size();
+        input.add(messages.get(messages.size() - 1));
+        return decide(conversation.getSummary(), conversation.getId(), traceId, input, city, limit);
+    }
+
+    // 无数据库历史时按原来的客户端窗口判断意图。
     Decision decide(String summary, Long conversationPk, String traceId, List<AiChatMessage> messages, String city) {
+        // 窗口大小不超过 FastAPI 接受的历史条数。
+        return decide(summary, conversationPk, traceId, messages, city, Math.min(30, aiProperties.getRewriteHistoryMessages()));
+    }
+
+    /** 在 JD 查询之前判断意图，并在明确的城市追问中继承上一轮条件。 */
+    private Decision decide(String summary, Long conversationPk, String traceId, List<AiChatMessage> messages,
+                            String city, int limit) {
         // 当前问题单独保留，避免在历史中重复发送。
         String question = messages.get(messages.size() - 1).getContent().trim();
         if (SHORT_REPLY.matcher(question).matches()) {
@@ -157,11 +244,27 @@ class AiJobSearchIntentService {
         if (candidatePrefix.find()) {
             return refineCandidates(conversationPk, question.substring(candidatePrefix.end()));
         }
-        var history = recentHistory(messages);
+        // 切换指令仍在窗口内时，旧摘要不能用于改写、技能召回或求职回顾。
+        int boundary = topicStart(messages);
+        int windowStart = Math.max(0, messages.size() - 1 - limit);
+        boolean reset = boundary >= windowStart;
+        var history = recentHistory(reset ? messages.subList(boundary, messages.size()) : messages, limit);
+        if (reset) {
+            summary = null;
+            // 普通细化追问只参考用户原话，避免将助手推荐的城市当成目标城市。
+            if (!history.isEmpty() && !REFERS_TO_ANSWER.matcher(question).find()) {
+                history.removeIf(message -> "assistant".equals(message.getRole()));
+            }
+        }
         boolean hasContext = StringUtils.hasText(summary) || !history.isEmpty();
-        // 独立的技术名直接开启新检索，其他多轮问题交给模型判断是否承接。
-        if (SKILL_QUERY.matcher(question).matches() || (!hasContext && isSearchRequest(question))) {
+        // 只有无上下文的技能词才直查，避免“先说城市，再补技能”时丢掉城市。
+        if (!hasContext && isSkillQuery(question)) {
             return new Decision(question, city, null);
+        }
+
+        // 上一轮只指定了城市时保留该条件，即使模型改写漏写城市也不扩大到全国。
+        if (!StringUtils.hasText(city) && isSkillQuery(question)) {
+            city = previousCityOnly(history);
         }
 
         // 判断是否是城市追问
@@ -189,6 +292,8 @@ class AiJobSearchIntentService {
                     ? rewrite.rewrittenQuery() : question;
             return switch (rewrite.intent()) {
                 case "SEARCH" -> new Decision(query, city, null, null, null, rewrite);
+                // 保留原问题及画像，由回顾服务决定是否查询岗位。
+                case "REVIEW" -> new Decision(question, null, null, null, null, rewrite);
                 case "OUT_OF_SCOPE" -> new Decision(null, null, GUIDE);
                 case "CLARIFY" -> new Decision(null, null, CLARIFY);
                 default -> {
@@ -203,6 +308,23 @@ class AiJobSearchIntentService {
             log.warn("岗位意图识别失败: traceId={}, error={}", traceId, e.getClass().getSimpleName());
             return new Decision(null, null, INTENT_UNAVAILABLE);
         }
+    }
+
+    // 仅识别最近一条用户消息中的单独城市请求，不从助手回复或更早话题提取城市。
+    private String previousCityOnly(List<AiChatMessage> history) {
+        // 去除请求前后缀后必须完整匹配城市，避免把“不考虑北京”误当成意向城市。
+        for (int i = history.size() - 1; i >= 0; i--) {
+            AiChatMessage message = history.get(i);
+            if (!"user".equals(message.getRole())) {
+                continue;
+            }
+            String text = message.getContent().strip()
+                    .replaceFirst("^(?:我想看|我想找|帮我找|看看|想看|想找|那)\\s*", "")
+                    .replaceFirst("(?:的)?(?:呢)?[。？?！!]*$", "").strip();
+            String city = marketContextService.extractCity(text);
+            return city != null && (text.equals(city) || text.equals(city + "市")) ? city : null;
+        }
+        return null;
     }
 
     /** 用数据库已验证归属的会话主键读取条件，无记录时请用户补充。 */
@@ -248,25 +370,18 @@ class AiJobSearchIntentService {
         }
     }
 
-    private boolean isSearchRequest(String question) {
-        if (SEARCH_REQUEST.matcher(question).matches()) {
-            return true;
-        }
-        // 城市开头的问句先核对城市全名，避免将任意句子前缀当作地点。
-        var prefix = CITY_PREFIX.matcher(question);
-        if (!prefix.find() || !SEARCH_REQUEST.matcher(question.substring(prefix.end())).matches()) {
-            return false;
-        }
-        String cityText = prefix.group(1);
-        String knownCity = marketContextService.extractCity(cityText);
-        return knownCity != null && (cityText.equals(knownCity) || cityText.equals(knownCity + "市"));
-    }
-
     record PreviousSearch(int sequence, AiJobSearchService.SearchCriteria criteria, List<Long> candidateIds) {
     }
 
     record Decision(String query, String city, String reply, AiJobSearchService.SearchCriteria criteria,
                     List<Long> candidateIds, AiStreamClient.JobRewriteResult rewrite) {
+        // 判断本轮是否需要回顾历史岗位。
+        boolean isReview() {
+            // 直接查询技能时没有改写结果。
+            return rewrite != null && "REVIEW".equals(rewrite.intent());
+        }
+
+        // 为无需携带改写结果的直接查询和回复构造决策。
         Decision(String query, String city, String reply) {
             this(query, city, reply, null, null, null);
         }

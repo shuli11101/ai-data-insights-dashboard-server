@@ -10,9 +10,16 @@ import java.util.List;
 @Mapper
 public interface AiJobSearchMapper {
 
+    // 保留普通检索的五条上限，推荐场景另行指定候选数量。
+    default List<AiJobEvidence> search(String city, List<String> terms, boolean requireAllInJd, List<Long> candidateIds) {
+        // 沿用原来的 SQL 和排序规则。
+        return searchCandidates(city, terms, requireAllInJd, candidateIds, 5);
+    }
+
+    // 使用绑定参数控制每个城市的候选数量。
     @Select("""
             <script>
-            SELECT id, job_name, company, city, jd FROM job_positions_v2
+            SELECT id, job_name, company, city, jd, salary_min, salary_max FROM job_positions_v2
             WHERE jd IS NOT NULL AND TRIM(jd) != ''
             <if test="city != null">
                 AND city = #{city}
@@ -51,17 +58,17 @@ public interface AiJobSearchMapper {
                       ELSE 0 END)
             </foreach>
             DESC, jd_fetched_at DESC, id DESC
-            LIMIT 5
+            LIMIT #{limit}
             </script>
             """)
-    List<AiJobEvidence> search(@Param("city") String city, @Param("terms") List<String> terms,
+    List<AiJobEvidence> searchCandidates(@Param("city") String city, @Param("terms") List<String> terms,
                               @Param("requireAllInJd") boolean requireAllInJd,
-                              @Param("candidateIds") List<Long> candidateIds);
+                              @Param("candidateIds") List<Long> candidateIds, @Param("limit") int limit);
 
     /** 同一份 JD 必须命中每一组，每组只需命中一个词。没有有效条件时不返回岗位。 */
     @Select("""
             <script>
-            SELECT id, job_name, company, city, jd FROM job_positions_v2
+            SELECT id, job_name, company, city, jd, salary_min, salary_max FROM job_positions_v2
             WHERE NULLIF(TRIM(jd), '') IS NOT NULL
             <if test="city != null">AND city = #{city}</if>
             <if test="candidateIds != null">
@@ -90,17 +97,23 @@ public interface AiJobSearchMapper {
                 </otherwise>
             </choose>
             ORDER BY jd_fetched_at DESC, id DESC
-            LIMIT 5
+            LIMIT #{limit}
             </script>
             """)
-    List<AiJobEvidence> searchByKeywordGroups(@Param("city") String city,
+    List<AiJobEvidence> searchGroupCandidates(@Param("city") String city,
                                              @Param("keywordGroups") List<List<String>> keywordGroups,
-                                             @Param("candidateIds") List<Long> candidateIds);
+                                             @Param("candidateIds") List<Long> candidateIds, @Param("limit") int limit);
+
+    // 没有额外筛选条件时保持原来的五条分组查询上限。
+    default List<AiJobEvidence> searchByKeywordGroups(String city, List<List<String>> groups, List<Long> ids) {
+        // 与普通关键词检索的默认上限一致。
+        return searchGroupCandidates(city, groups, ids, 5);
+    }
 
     /** 在输出向量命中前，以 MySQL 当前正文和城市为准校验岗位。 */
     @Select("""
             <script>
-            SELECT id, job_name, company, city, jd FROM job_positions_v2
+            SELECT id, job_name, company, city, jd, salary_min, salary_max FROM job_positions_v2
             WHERE NULLIF(TRIM(jd), '') IS NOT NULL AND id IN
             <foreach collection="ids" item="id" open="(" separator="," close=")">#{id}</foreach>
             <if test="city != null">AND city = #{city}</if>

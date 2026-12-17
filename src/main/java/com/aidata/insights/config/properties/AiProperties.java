@@ -1,6 +1,7 @@
 package com.aidata.insights.config.properties;
 
 import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.Max;
 import jakarta.validation.constraints.NotBlank;
 import lombok.Data;
 import org.springframework.boot.context.properties.ConfigurationProperties;
@@ -33,6 +34,18 @@ public class AiProperties {
      */
     private Duration connectTimeout = Duration.ofSeconds(5);
 
+    // 查询改写需要等待模型生成完整的结构化结果。
+    private Duration rewriteTimeout = Duration.ofSeconds(30);
+
+    // 每批增量摘要单独计时，不占用向量检索的等待时间。
+    private Duration summaryTimeout = Duration.ofSeconds(30);
+
+    // 本地向量检索超时后按原有逻辑返回空结果。
+    private Duration vectorTimeout = Duration.ofSeconds(8);
+
+    // 保留旧版单独判断意图接口的等待时间。
+    private Duration intentTimeout = Duration.ofSeconds(8);
+
     /**
      * 流式请求超时，需大于 FastAPI 侧 request-timeout
      */
@@ -50,6 +63,11 @@ public class AiProperties {
     // 岗位查询改写保留的历史消息条数，不包括当前问题。
     @Min(0)
     private int rewriteHistoryMessages = 6;
+
+    // 窗口外消息积累到指定条数再更新摘要，设为 1 可恢复逐轮更新。
+    @Min(1)
+    @Max(10)
+    private int summaryMinMessages = 6;
 
     /**
      * 系统提示词：默认空，由 FastAPI 按 scene 下发；
